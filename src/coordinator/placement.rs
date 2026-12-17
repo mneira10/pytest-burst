@@ -167,7 +167,13 @@ struct Execution<'a> {
 
 impl<'a> Execution<'a> {
     fn new(workers: usize, items: &'a Manifest) -> Result<Self> {
-        let units = units(items);
+        // A single worker satisfies every placement key. Grouping or sorting
+        // would undo collection hooks that interleave files or classes.
+        let units = if workers == 1 {
+            vec![(0..items.len()).collect()]
+        } else {
+            units(items)
+        };
         let mut scheduler = Scheduler::new(2 * workers)?;
         for id in 0..units.len() {
             scheduler.enqueue(id as u64, None, None)?;
