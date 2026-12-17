@@ -1,0 +1,6 @@
+[package]
+name = "burst-scheduler"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Streaming file scheduler for pytest-burst"
