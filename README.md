@@ -168,6 +168,26 @@ measures how quickly every worker reaches its first test and compares local
 edits against a saved build. The [engine comparison](benchmarks/README.md#comparing-engines-and-suite-growth)
 measures time to first setup and total runtime. Burst comparisons require cold runs.
 
+### Next priorities
+
+Our goal is for at least **90% of projects in a representative local benchmark**
+to run in parallel with their existing pytest commands and plugins, match
+serial pytest's selected tests and outcomes, and finish faster than pytest-xdist.
+Count serial fallbacks and incompatible projects in the total.
+
+- [ ] **Compatibility.** Support active pytest-cov, pytest-randomly,
+  pytest-socket and common project collection hooks without changing test
+  selection, fixture behavior or reporting.
+- [ ] **Real projects.** Pin 20–30 projects that use pytest-xdist. Compare
+  Burst, xdist and serial pytest locally. Record worker activity, fallbacks,
+  time to first test and total wall time for each project.
+- [ ] **Startup.** Measure the cost of starting Python and pytest. Evaluate
+  persistent workers with fresh test state between runs and invalidation
+  when code, configuration or dependencies change.
+- [ ] **Distribution.** Verify the [release candidate](docs/releasing.md),
+  publish tagged wheels to PyPI and test switching from pytest-xdist in a
+  clean environment without a Rust toolchain.
+
 ### Local execution and compatibility
 
 - [x] Check passing and failing runs with two local workers from a cold start.
@@ -196,11 +216,9 @@ measures time to first setup and total runtime. Burst comparisons require cold r
   the initial implementation.
 - [x] Choose splits automatically based on estimated savings, collection and
   fixture costs. See the [local measurements](benchmarks/studies/adaptive/README.md).
-- [ ] Verify the [release candidate](docs/releasing.md) and publish a tagged release.
 
 ### Beyond v1
 
-- [ ] Evaluate persistent workers with isolation and invalidation between runs.
 - [ ] Test recovery after crashes, safe process startup and teardown on cancel.
 - [ ] Explore resource limits, exclusive tests, groups, watch mode and profiling.
 
