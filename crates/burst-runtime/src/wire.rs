@@ -55,6 +55,23 @@ pub enum WorkerCommand {
         task_id: u64,
         path: String,
     },
+    PrepareBatch {
+        task_id: u64,
+        path: String,
+        /// Only the recipient takes a suffix of its independent collection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take_from: Option<usize>,
+    },
+    ReleaseBatch {
+        task_id: u64,
+        transfer_id: u64,
+        recipient: usize,
+        nodeids: Vec<String>,
+    },
+    StartBatch {
+        task_id: u64,
+        nodeids: Vec<String>,
+    },
     #[serde(deserialize_with = "empty_body")]
     Shutdown,
 }
@@ -85,6 +102,17 @@ pub enum WorkerEvent {
         task_id: u64,
         exitstatus: i32,
     },
+    Prepared {
+        task_id: u64,
+        nodeids: Vec<String>,
+        splittable: bool,
+    },
+    Released {
+        task_id: u64,
+        transfer_id: u64,
+        recipient: usize,
+        nodeids: Vec<String>,
+    },
     Error {
         message: String,
     },
@@ -96,6 +124,8 @@ impl WorkerEvent {
             Self::Collected { task_id, .. }
             | Self::Report { task_id, .. }
             | Self::CollectReport { task_id, .. }
+            | Self::Prepared { task_id, .. }
+            | Self::Released { task_id, .. }
             | Self::Done { task_id, .. } => Some(*task_id),
             Self::Ready | Self::Error { .. } => None,
         }

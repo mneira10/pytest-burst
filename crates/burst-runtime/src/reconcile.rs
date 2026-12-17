@@ -4,19 +4,56 @@ use serde_json::Value;
 
 use crate::WorkerEvent;
 
-/// One file stays on one worker until Done. pytest runs the selected items in
-/// collection order, so only the current item can have an incomplete report.
+/// A task either runs directly or pauses after collection for authorization.
+/// In both cases only Collected starts the ordinary report reconciliation.
 pub(crate) struct Task {
     pub id: u64,
-    selection: Option<Selection>,
+    phase: Phase,
+}
+
+enum Phase {
+    Collecting,
+    Preparing,
+    Prepared,
+    Releasing,
+    Released,
+    Starting(Vec<String>),
+    Running(Selection),
 }
 
 impl Task {
     pub fn new(id: u64) -> Self {
         Self {
             id,
-            selection: None,
+            phase: Phase::Collecting,
         }
+    }
+
+    pub fn preparing(id: u64) -> Self {
+        Self {
+            id,
+            phase: Phase::Preparing,
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        matches!(self.phase, Phase::Prepared | Phase::Released)
+    }
+
+    pub fn release(&mut self) -> Result<(), &'static str> {
+        if !matches!(self.phase, Phase::Prepared) {
+            return Err("cannot release an unprepared or started batch");
+        }
+        self.phase = Phase::Releasing;
+        Ok(())
+    }
+
+    pub fn start(&mut self, nodeids: &[String]) -> Result<(), &'static str> {
+        if !self.paused() {
+            return Err("cannot start batch in this phase");
+        }
+        self.phase = Phase::Starting(nodeids.to_vec());
+        Ok(())
     }
 
     pub fn accept(&mut self, event: &WorkerEvent) -> Result<(), String> {
@@ -27,25 +64,43 @@ impl Task {
                 self.id
             ));
         }
-        if let WorkerEvent::Collected { nodeids, .. } = event {
-            if self.selection.is_some() {
+        match (&mut self.phase, event) {
+            (Phase::Preparing, WorkerEvent::Prepared { .. }) => self.phase = Phase::Prepared,
+            (Phase::Releasing, WorkerEvent::Released { .. }) => self.phase = Phase::Released,
+            (_, WorkerEvent::Prepared { .. } | WorkerEvent::Released { .. }) => {
+                return Err("unexpected or duplicate batch acknowledgement".into());
+            }
+            (Phase::Starting(expected), WorkerEvent::Collected { nodeids, .. })
+                if expected != nodeids =>
+            {
+                return Err("collection differs from authorized batch".into());
+            }
+            (Phase::Collecting | Phase::Starting(_), WorkerEvent::Collected { nodeids, .. }) => {
+                self.phase = Phase::Running(Selection::new(nodeids)?);
+            }
+            (Phase::Running(_), WorkerEvent::Collected { .. }) => {
                 return Err("duplicate collected acknowledgement".into());
             }
-            self.selection = Some(Selection::new(nodeids)?);
-            return Ok(());
+            (Phase::Running(selection), WorkerEvent::CollectReport { data, .. }) => {
+                selection.collect_report(data)?;
+            }
+            (
+                Phase::Running(selection),
+                WorkerEvent::Report {
+                    data, item_index, ..
+                },
+            ) => {
+                selection.report(data, *item_index)?;
+            }
+            (Phase::Running(selection), WorkerEvent::Done { exitstatus, .. }) => {
+                selection.finish(*exitstatus)?;
+            }
+            (Phase::Collecting | Phase::Starting(_), _) => {
+                return Err("missing collected acknowledgement".into())
+            }
+            _ => return Err("unexpected event before batch start".into()),
         }
-        let selection = self
-            .selection
-            .as_mut()
-            .ok_or("missing collected acknowledgement")?;
-        match event {
-            WorkerEvent::CollectReport { data, .. } => selection.collect_report(data),
-            WorkerEvent::Report {
-                data, item_index, ..
-            } => selection.report(data, *item_index),
-            WorkerEvent::Done { exitstatus, .. } => selection.finish(*exitstatus),
-            _ => Err("unexpected event during task".into()),
-        }
+        Ok(())
     }
 }
 

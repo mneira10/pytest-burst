@@ -118,7 +118,7 @@ class Worker:
                 return status
             task_id, path = command.get("task_id"), command.get("path")
             if (
-                command.get("type") != "run"
+                command.get("type") not in ("run", "prepare_batch")
                 or type(task_id) is not int
                 or not isinstance(path, str)
                 or not path
@@ -133,12 +133,17 @@ class Worker:
                 raise RuntimeError(session.shouldfail or session.shouldstop)
             seen.add(task_id)
             self.task_id = task_id
-            result = self.run_task(session, path)
+            result = self.run_task(session, path, command)
+            if result is None:  # Cancelled while waiting for a batch grant.
+                self.shutdown_status = status
+                return status
             self.send("done", task_id=task_id, exitstatus=result)
             if result != ExitCode.NO_TESTS_COLLECTED:
                 status = max(status, result)
 
-    def run_task(self, session: pytest.Session, path: str) -> ExitCode:
+    def run_task(
+        self, session: pytest.Session, path: str, command: dict[str, Any]
+    ) -> ExitCode | None:
         config = session.config
         config.args = [path]
         config.option.file_or_dir = [path]
@@ -162,6 +167,11 @@ class Worker:
                 status = ExitCode.INTERRUPTED
 
         selected = session.items if status == ExitCode.OK else []
+        if command["type"] == "prepare_batch":
+            from ._batch import prepare
+
+            if not prepare(self, session, selected, command):
+                return None
         self.send(
             "collected",
             task_id=self.task_id,
