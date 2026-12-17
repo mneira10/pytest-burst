@@ -49,6 +49,32 @@ def test_placement_honors_controller_exclusions(tmp_path, mode):
     result.check_workers()
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_explicit_files_preserve_full_ordered_collection(tmp_path, mode):
+    # A cached root report must still lead to both subdirectories, even
+    # after pytest requested a fresh report for a file in the root.
+    paths = ["test_top.py", "pkg/test_z.py", "sub/test_b.py", "pkg/manual.py"]
+    expected = [f"{p}::test_ok" for p in paths]
+    source = """
+        from probe import record
+        def test_ok(request): record(request)
+    """
+    files = {
+        **dict.fromkeys(paths, source),
+        "pkg/__init__.py": "",
+        "pkg/test_sibling.py": "raise AssertionError('not selected')",
+        "conftest.py": f"""
+            def pytest_collection_modifyitems(items):
+                assert [item.nodeid for item in items] == {expected!r}
+                items.pop(1)
+        """,
+    }
+    result = run(tmp_path, "native", files, f"--dist={mode}", "--ignore=pkg", *paths)
+    expected.pop(1)
+    result.check(0, expected)
+    result.check_workers()
+
+
 @pytest.mark.parametrize("runner", [XDIST, *BURST])
 @pytest.mark.parametrize("mode", ["loadfile", "loadscope"])
 def test_files_classes_and_module_functions(tmp_path, runner, mode):
