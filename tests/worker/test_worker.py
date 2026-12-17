@@ -242,6 +242,39 @@ def test_directory_listing_cannot_supply_stale_collectors(tmp_path):
     ]
 
 
+def test_directory_entry_errors_still_reach_pytest(tmp_path):
+    write(
+        tmp_path / "conftest.py",
+        """
+        import os
+        from contextlib import nullcontext
+
+        class BrokenEntry:
+            name = "other"
+
+            def is_file(self):
+                raise PermissionError("unreadable sibling")
+
+        def pytest_sessionstart(session):
+            original = os.scandir
+
+            def scan(path):
+                if path == session.config.rootpath:
+                    with original(path) as entries:
+                        return nullcontext([*entries, BrokenEntry()])
+                return original(path)
+
+            os.scandir = scan
+        """,
+    )
+    write(tmp_path / "test_ok.py", "def test_ok(): pass")
+    events, _ = run_worker(tmp_path, [INIT, task(0, "test_ok.py"), SHUTDOWN])
+    assert events[1]["nodeids"] == []
+    reports = [e["data"] for e in events if e["type"] == "collect_report"]
+    assert len(reports) == 1
+    assert "unreadable sibling" in str(reports[0]["longrepr"])
+
+
 def test_live_assignments_share_session_until_shutdown(tmp_path):
     write(
         tmp_path / "conftest.py",

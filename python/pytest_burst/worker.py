@@ -15,7 +15,6 @@ from typing import Any, Literal, TextIO
 
 import pytest
 from _pytest.main import wrap_session
-from _pytest.pathlib import scandir
 from pytest import ExitCode
 
 from .preflight import _TRUSTED_MODULES, _is_link
@@ -75,14 +74,14 @@ def _placement_reports(session: pytest.Session) -> dict[Path, deque[_Children]]:
 
 def _assigned_child(directory: pytest.Directory, target: Path) -> _Children:
     """Find the one child pytest's Session would keep for a streaming task."""
-    if (
-        target.suffix != ".py"
-        or not directory.session.isinitpath(target)
-        or directory.path not in target.parents
-    ):
+    if target.suffix != ".py" or not directory.session.isinitpath(target):
         return {}
-    child = directory.path / target.relative_to(directory.path).parts[0]
-    return {child: "file" if child == target else "directory"}
+    child = target
+    for parent in target.parents:
+        if parent == directory.path:
+            return {child: "file" if child is target else "directory"}
+        child = parent
+    return {}
 
 
 def _valid_child(directory: pytest.Directory, child: Path, kind: _ChildKind) -> bool:
@@ -93,9 +92,10 @@ def _valid_child(directory: pytest.Directory, child: Path, kind: _ChildKind) -> 
     if os.name == "nt" and str(child.parent) != str(directory.path):
         return False
     try:
-        if _is_link(directory.path) or _is_link(child):
+        if _is_link(directory.path) or (os.name == "nt" and _is_link(child)):
             return False
-        info = child.stat()
+        # lstat rejects symlinks in the same check as the required file type.
+        info = child.lstat()
         if kind == "file":
             if not stat.S_ISREG(info.st_mode):
                 return False
@@ -107,7 +107,13 @@ def _valid_child(directory: pytest.Directory, child: Path, kind: _ChildKind) -> 
         # Check the actual spelling, including on case-insensitive filesystems.
         # Cache only names. Never reuse file collectors or file metadata.
         if _NAMES not in directory.stash:
-            directory.stash[_NAMES] = {e.name for e in scandir(directory.path)}
+            # Keep pytest's entry error check, but don't sort for a set.
+            names = set()
+            with os.scandir(directory.path) as entries:
+                for entry in entries:
+                    entry.is_file()
+                    names.add(entry.name)
+            directory.stash[_NAMES] = names
         return child.name in directory.stash[_NAMES]
     except OSError:
         return False
