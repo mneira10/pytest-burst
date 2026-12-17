@@ -94,9 +94,17 @@ def launch(args, cwd, env, timeout):
     except BaseException:
         if os.name == "posix":
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                # Burst owns a separate process group for its coordinator.
+                # Let pytest cancel it and reap workers before forcing exit.
+                os.killpg(process.pid, signal.SIGINT)
+                process.communicate(timeout=6)
             except ProcessLookupError:
                 pass
+            except (KeyboardInterrupt, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         else:
             process.kill()
         process.wait()

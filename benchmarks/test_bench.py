@@ -1,4 +1,6 @@
 import json
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +10,33 @@ import bench
 import pytest
 from suites import EXTRA, FOCUS, SEED, generate
 from validation import validate
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+@pytest.mark.parametrize("stuck", [False, True])
+def test_launch_timeout_allows_worker_cleanup(monkeypatch, stuck):
+    events = []
+    original = subprocess.TimeoutExpired("pytest", 1)
+
+    def communicate(timeout):
+        events.append(("wait", timeout))
+        if timeout == 1:
+            raise original
+        if stuck:
+            raise subprocess.TimeoutExpired("pytest", timeout)
+
+    process = SimpleNamespace(
+        pid=42, communicate=communicate, wait=lambda: events.append("reaped")
+    )
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: process)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: events.append((pid, sig)))
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        bench.launch(["pytest"], None, {}, 1)
+    assert error.value is original
+    expected = [("wait", 1), (42, signal.SIGINT), ("wait", 6)]
+    if stuck:
+        expected.append((42, signal.SIGKILL))
+    assert events == [*expected, "reaped"]
 
 
 def test_reproducible_suites(tmp_path):
