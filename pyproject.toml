@@ -1,0 +1,36 @@
+[build-system]
+requires = ["maturin>=1.10,<2"]
+build-backend = "maturin"
+
+[project]
+name = "pytest-burst"
+dynamic = ["version"]
+description = "Run pytest tests in parallel with a local Rust scheduler"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["pytest>=8.4,<10"]
+classifiers = [
+    "Framework :: Pytest",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+]
+
+[project.entry-points.pytest11]
+burst = "pytest_burst.plugin"
+
+[tool.maturin]
+bindings = "bin"
+targets = [{ name = "burst", kind = "bin" }]
+module-name = "pytest_burst"
+python-source = "python"
+locked = true
+exclude = ["**/__pycache__/**", "**/*.py[co]", "dist/**"]
+
+[tool.pytest.ini_options]
+minversion = "8.4"
+testpaths = ["tests"]
+# Keep the test harness independent of installed plugins. Subprocesses in
+# temporary projects still use ordinary pytest entry-point discovery.
+addopts = ["--disable-plugin-autoload"]
