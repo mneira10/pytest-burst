@@ -69,15 +69,13 @@ and counts, including idle workers.
   invocation still launches fresh processes. The prime is validated separately
   and excluded from the summary.
 
-**Burst is provisional.** Both cold commands require an installed
-`pytest-burst` build. When available, install a specific build into the same
-environment and pass `--engines serial xdist burst-pytest burst`. Workers
-must honor the count override, expose xdist-compatible identities, load
-the probe and emit pytest reports. Missing evidence aborts the run. A native
-process without a Python controller can only be checked through worker
-reports and its exit status. Confirm the build uses these isolated state
-locations and check for collection fallback before attributing results to
-early execution. The probe itself could cause a conservative fallback.
+Both cold Burst commands require a `pytest-burst` wheel installed in the
+same environment. Pass `--engines serial xdist burst-pytest burst` to compare
+all four engines. The harness loads the probe in the controller and workers
+through `PYTEST_PLUGINS`. Burst recognizes the probe only with
+`BURST_BENCH_TRACE` set and the expected session, setup, call and reporting
+hooks. Adding a collection hook triggers serial fallback. Missing worker
+evidence aborts the benchmark so a fallback cannot count as a parallel run.
 Warm Burst is rejected until it has a verifiable reset and priming protocol.
 
 ## Validation and timing

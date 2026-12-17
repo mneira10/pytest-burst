@@ -91,6 +91,22 @@ def _plugin_reason(manager: pytest.PytestPluginManager) -> str | None:
             module = type(plugin).__module__
         if module in _TRUSTED_MODULES:
             continue
+        # The benchmark harness loads its observer in both the controller
+        # and workers. A changed hook set needs review before timing it.
+        if (
+            isinstance(plugin, ModuleType)
+            and name == module == "burst_bench_probe"
+            and os.environ.get("BURST_BENCH_TRACE")
+            and module in os.environ.get("PYTEST_PLUGINS", "").split(",")
+            and {hook.name for hook in manager.get_hookcallers(plugin) or ()}
+            == {
+                "pytest_sessionstart",
+                "pytest_runtest_setup",
+                "pytest_runtest_call",
+                "pytest_runtest_logreport",
+            }
+        ):
+            continue
         # -p no:xdist leaves this separate entry point installed. Without
         # --looponfail it only registers options and declines the command.
         if module == "xdist.looponfail" and {

@@ -41,11 +41,15 @@ sys.exit(pytest.main(sys.argv[2:], plugins=[controller]))
 """
 
 
-def decide(project: Path, *args: str, run_fallback: bool = False) -> str | None:
+def decide(
+    project: Path, *args: str, run_fallback: bool = False, plugins: str = ""
+) -> str | None:
     decision = project / "decision.json"
     decision.unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    if plugins:
+        env["PYTEST_PLUGINS"] = plugins
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "python")
     result = subprocess.run(
         [sys.executable, "-c", _CONTROLLER, "run" if run_fallback else "stop", *args],
@@ -236,6 +240,23 @@ def test_unknown_plugin_even_without_a_collection_hook(tmp_path):
     )
     write(tmp_path / "conftest.py", "pytest_plugins = ['pytest_burst_extra']")
     assert "pytest_burst_extra" in decide(tmp_path)
+
+
+def test_benchmark_probe_must_reach_workers_and_only_observe_execution(
+    tmp_path, monkeypatch
+):
+    source = (
+        Path(__file__).resolve().parents[2] / "benchmarks/probe/burst_bench_probe.py"
+    )
+    probe = tmp_path / source.name
+    probe.write_bytes(source.read_bytes())
+    monkeypatch.setenv("BURST_BENCH_TRACE", str(tmp_path))
+    assert decide(tmp_path, plugins=probe.stem) is None
+    # A controller-only plugin won't trace worker execution.
+    assert probe.stem in decide(tmp_path, "-p", probe.stem)
+    with probe.open("a") as stream:
+        stream.write("\ndef pytest_collection_modifyitems(items): items.clear()\n")
+    assert probe.stem in decide(tmp_path, plugins=probe.stem)
 
 
 def test_looponfail_must_be_inactive_and_have_only_known_hooks(tmp_path):
