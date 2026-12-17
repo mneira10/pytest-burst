@@ -71,10 +71,10 @@ def expected(indices):
 
 
 @pytest.mark.parametrize("runner", BURST)
-@pytest.mark.parametrize("split", [None, "1"])
-def test_same_file_once_with_balanced_fixture_lifetimes(tmp_path, runner, split):
+@pytest.mark.parametrize("eager", [False, True])
+def test_same_file_once_with_balanced_fixture_lifetimes(tmp_path, runner, eager):
     source = WORK
-    if split:
+    if eager:
         source += """
         if i in (0, 33):
             from time import monotonic, sleep
@@ -83,12 +83,12 @@ def test_same_file_once_with_balanced_fixture_lifetimes(tmp_path, runner, split)
                 assert monotonic() < deadline, "peer never started setup"
                 sleep(0.01)
         """
-    result = invoke(tmp_path, source, runner=runner, split=split)
+    result = invoke(tmp_path, source, runner=runner, split="1" if eager else "0")
     assert result.returncode == 0, result.stdout
     logs = records(tmp_path)
     history = tmp_path / ".pytest_cache/d/pytest-burst/durations.json"
-    assert history.exists() == (not split)
-    if split:
+    assert history.exists() == (not eager)
+    if eager:
         assert "released 32 items" in result.stdout
         assert set(logs) == {"gw0", "gw1"}
         assert sorted(logs.values()) == sorted(
@@ -176,16 +176,10 @@ def test_dynamic_shared_fixture_stays_local(tmp_path):
     ]
 
 
-def test_small_selection_and_multi_file_stream_stay_whole(tmp_path):
+def test_small_selection_stays_whole(tmp_path):
     result = invoke(tmp_path, WORK, "test_work.py::test_work[13]")
     assert result.returncode == 0, result.stdout
     assert list(records(tmp_path).values()) == [expected([13])]
-    for path in tmp_path.glob("gw*.log"):
-        path.unlink()
-    (tmp_path / "test_other.py").write_text("def test_other(): pass")
-    result = invoke(tmp_path, WORK)
-    assert result.returncode == 0, result.stdout
-    assert list(records(tmp_path).values()) == [expected(range(65))]
 
 
 @pytest.mark.parametrize("dist", ["loadfile", "loadscope", "loadgroup"])
@@ -382,10 +376,9 @@ if os.environ.get("PYTEST_BURST_WORKER"):
 
     __main__.Worker.send = measure
 """
+CHEAP_SAMPLES = SAMPLES.replace("1.0 if report", "0.00001 if report")
 
-# Keep the second worker busy past the first opportunity to steal. On the
-# second checkpoint the donor must keep both the completed prefix and more
-# unstarted items. The test also exercises a selection smaller than 64.
+
 TINY = """
     from pathlib import Path
     import time
@@ -398,8 +391,10 @@ TINY = """
             time.sleep(0.01)
 """
 
-TAIL = WORK.replace("range(65)", "range(32)") + """
-        if i == 4:
+
+def release_peer_at(index):
+    return f"""
+        if i == {index}:
             import time
             Path("continue").touch()
             deadline = time.monotonic() + 10
@@ -407,6 +402,33 @@ TAIL = WORK.replace("range(65)", "range(32)") + """
                 assert time.monotonic() < deadline
                 time.sleep(0.01)
 """
+
+
+@pytest.mark.parametrize("expensive", [False, True], ids=["cheap", "slow"])
+def test_multi_file_opt_in_still_uses_measured_cost(tmp_path, expensive):
+    # The eager shortcut applies only to a single file. Make a peer available
+    # before the first checkpoint, independent of the host's filesystem speed.
+    (tmp_path / "conftest.py").write_text(SAMPLES if expensive else CHEAP_SAMPLES)
+    (tmp_path / "test_tiny.py").write_text(dedent(TINY))
+    result = invoke(tmp_path, WORK + release_peer_at(0), split="1")
+    assert result.returncode == 0, result.stdout
+    assert "66 passed" in result.stdout
+    logs = records(tmp_path)
+    if expensive:
+        assert result.stdout.count("released ") == 1, result.stdout
+        count = int((tmp_path / "removed").read_text())
+        assert 0 < count <= 30  # At least four items ran before the split.
+        peer = (tmp_path / "tiny").read_text()
+        assert logs.pop(peer) == expected(range(65 - count, 65))
+        assert list(logs.values()) == [expected(range(65 - count))]
+    else:
+        assert "released" not in result.stdout
+        assert list(logs.values()) == [expected(range(65))]
+
+
+# Keep the second worker busy past the first opportunity to steal and
+# exercise a selection smaller than the eager shortcut's 64-item minimum.
+TAIL = WORK.replace("range(65)", "range(32)") + release_peer_at(4)
 
 
 @pytest.mark.parametrize("runner", BURST)
@@ -453,7 +475,7 @@ def test_adaptive_vetoes_keep_the_file_local(tmp_path, reason):
     if reason == "recipient":
         tiny += shared
     if reason == "cheap":
-        samples = samples.replace('1.0 if report', '0.00001 if report')
+        samples = CHEAP_SAMPLES
         source = "    import time\n    time.sleep(0.1)\n" + source
     (tmp_path / "conftest.py").write_text(samples)
     (tmp_path / "test_tiny.py").write_text(dedent(tiny))
