@@ -8,7 +8,7 @@ import os
 import signal
 import subprocess
 import sys
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import Any
 
 import pytest
@@ -254,27 +254,44 @@ def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | Non
     executable = os.environ.get("PYTEST_BURST_EXECUTABLE") or "burst"
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
+    env.pop("_PYTEST_BURST_COVERAGE", None)
     _history_env(config, env)
     request = _request(config, workers, uid)
+    coverage = nullcontext()
+    if config.pluginmanager.hasplugin("_cov"):
+        from ._coverage import CoverageRun
+
+        try:
+            coverage = CoverageRun(session, workers, env)
+        except OSError as exc:
+            return 0, f"pytest-cov cannot prepare worker data: {exc}"
     try:
-        with subprocess.Popen(
-            [executable, "--controller"],
-            cwd=config.invocation_params.dir,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            start_new_session=os.name == "posix",
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-        ) as process:
+        with (
+            coverage as measurement,
+            subprocess.Popen(
+                [executable, "--controller"],
+                cwd=config.invocation_params.dir,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                start_new_session=os.name == "posix",
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                if os.name == "nt"
+                else 0,
+            ) as process,
+        ):
             try:
                 assert process.stdin is not None
                 with process.stdin:
                     process.stdin.write(json.dumps(request) + "\n")
-                return _receive(session, process)
+                status, fallback = _receive(session, process)
             except BaseException:
                 _cancel(process)
                 raise
+            if measurement is not None and not fallback:
+                measurement.finish(status)
+            return status, fallback
     except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError) as exc:
         raise ControllerError(f"{executable} --controller failed: {exc}") from exc
