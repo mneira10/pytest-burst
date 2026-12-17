@@ -1,0 +1,170 @@
+# One upstream parallel pytest invocation per project. Paths and line numbers
+# are relative to the exact Git revision. See README.md for dependency rules.
+[attrs]
+repo = "python-attrs/attrs"
+revision = "89350d09c3756e115917cf5c472cdb1313a239fd"
+evidence = "tox.ini#L23-L32"
+command = "pytest -n auto"
+group = "tests"
+history = true
+note = "Object model and property tests. CPython 3.12 tox environment."
+
+[click]
+repo = "pallets/click"
+revision = "656c391b60c93f2cb052967f7e9c66a8d678900d"
+evidence = "pyproject.toml#L169-L176"
+command = "pytest -v --tb=short --numprocesses=auto --basetemp=/tmp/click-tests"
+group = "tests-random"
+note = "Randomized CLI tests with the tox temp path expanded. Keep the stress marker filter."
+
+[dateutil]
+repo = "dateutil/dateutil"
+revision = "261e2913961865300032cf30df1d59f4f0ff6f1a"
+evidence = "tox.ini#L13-L20"
+command = "python -m pytest -n auto --dist worksteal tests docs --cov-config=tox.ini --cov=dateutil"
+requirements = "requirements-dev.txt"
+note = "Date parsing and recurrence. Expand tox PYTEST_ADDOPTS and default positional arguments."
+
+[black]
+repo = "psf/black"
+revision = "6afc958c2591bde57e9ff1c10896e8e2ff5b0dd1"
+evidence = "tox.ini#L13-L20"
+command = "pytest tests --run-optional no_jupyter --numprocesses auto --cov"
+group = "cov-tests"
+extras = ["d"]
+note = "Formatter. First tox invocation before the optional Jupyter install."
+
+[networkx]
+repo = "networkx/networkx"
+revision = "09a2bf00d4a8f1c1fc468751acce84eeafd60a83"
+evidence = "pyproject.toml#L354-L356"
+command = "pytest -n auto --doctest-modules --durations=10 --pyargs networkx"
+extras = ["test"]
+note = "Graph algorithms. Pixi test-base includes package doctests."
+
+[build]
+repo = "pypa/build"
+revision = "acd4701f6321b91023ed912f3719124413e0c376"
+evidence = "tox.toml#L23-L35"
+command = "pytest -ra --cov --cov-config pyproject.toml --cov-report=html:/tmp/htmlcov --cov-context=test --cov-report=xml:/tmp/coverage.xml --cov-report term-missing -n auto"
+group = "test"
+note = "Packaging frontend. Expand tox report paths. Nested builds may need network access."
+
+[datasette]
+repo = "simonw/datasette"
+revision = "1b5acfa5a98d67649432aedd8207d874181484af"
+evidence = ".github/workflows/test.yml#L47-L55"
+command = "pytest -n auto -m 'not serial'"
+group = "dev"
+prepare = ["gcc", "tests/ext.c", "-fPIC", "-shared", "-o", "tests/ext.so"]
+note = "SQLite web app. Non-coverage parallel job. Needs gcc and SQLite headers."
+
+[mypy]
+repo = "python/mypy"
+revision = "fb1d48ca7fe3599bc041aaffc59932ab4aea88a6"
+evidence = "pyproject.toml#L225-L228"
+command = "pytest"
+requirements = "test-requirements.txt"
+note = "Static type checker. Custom collection and -nauto in addopts."
+
+[pip-tools]
+repo = "pypa/pip-tools"
+revision = "84f1558958d01731d54cce3187eeb610c93eaa32"
+evidence = "pyproject.toml#L111-L119"
+command = "pytest"
+extras = ["testing"]
+note = "Dependency compilation. Non-coverage tox command inherits work stealing in addopts."
+
+[pipx]
+repo = "pypa/pipx"
+revision = "0f97fb7f36a351e9bd755dc04046b2aacd15e4ff"
+evidence = "tox.toml#L26-L38"
+command = "pytest --cov=pipx --cov-report=term-missing:skip-covered --cov-report=xml:/tmp/coverage.xml -n auto --dist worksteal tests"
+group = "test"
+note = "Application installer. Expand tox XML path. Needs subprocess and timeout plugins."
+
+[pip]
+repo = "pypa/pip"
+revision = "4a58567566995695d5b3ca5c7699316cc92a30c0"
+evidence = ".github/workflows/ci.yml#L188-L192"
+command = "pytest tests/unit --verbose --numprocesses auto --showlocals"
+group = "test"
+note = "Installer unit job. Nox passes these arguments to pytest. Some tests expect prebuilt wheels."
+
+[fpdf2]
+repo = "py-pdf/fpdf2"
+revision = "f9568bedac910a6a7a93847588a81026d48fa4d7"
+evidence = ".github/workflows/continuous-integration-workflow.yml#L137-L144"
+command = "pytest -vv -n auto --dist=worksteal"
+extras = ["test"]
+note = "PDF generation. Non-performance job. Needs external PDF comparison tools and fonts."
+
+[pypdf]
+repo = "py-pdf/pypdf"
+revision = "2a69aa1e31b1d921b0c318eed3d5631ccd339d0b"
+evidence = ".github/workflows/github-ci.yaml#L223-L225"
+command = "python -m pytest tests --cov=pypdf --cov-append -n auto -vv -p no:benchmark"
+extras = ["full"]
+deps = ["pytest-benchmark", "pytest-cov", "pytest-socket", "pytest-timeout", "pyyaml", "fpdf2", "typeguard", "defusedxml", "mypy", "ruff", "types-pyyaml"]
+note = "PDF reading. CPython cryptography job. Downloads and sample-files submodule unavailable offline."
+
+[pillow]
+repo = "python-pillow/Pillow"
+revision = "6c793289bf942052da3abc1211681b780b103fce"
+evidence = "tox.ini#L11-L28"
+command = "python -m pytest --cov PIL --cov Tests --cov-report html --cov-report term --cov-report xml --dist worksteal --numprocesses auto -W always"
+extras = ["tests"]
+deps = ["numpy", "pytest-sugar"]
+note = "Image codecs. Needs a C toolchain and image library headers including JPEG and zlib."
+
+[urllib3]
+repo = "urllib3/urllib3"
+revision = "2cb4be9effbdb919d95b20b7142d71826f5d103b"
+evidence = "noxfile.py#L94-L115"
+command = "python -m pytest --memray --hide-memray-summary --cov=urllib3 --cov-report= -v -ra -n auto --tb=native --durations=10 --strict-config --strict-markers --disable-socket --allow-unix-socket --allow-hosts=localhost,127.0.0.1,::1,127.0.0.0,240.0.0.0 test/"
+group = "dev"
+extras = ["socks", "brotli", "zstd", "h2"]
+note = "HTTP client. CPython non-integration nox profile with socket restrictions and Memray."
+
+[geopandas]
+repo = "geopandas/geopandas"
+revision = "aa3d02f15ffa7b06da21f0e58fb577a800a3d682"
+evidence = ".github/workflows/tests.yaml#L94-L98"
+command = "pytest -v -r a -n auto --color=yes --cov=geopandas --cov-append --cov-report term-missing --cov-report xml geopandas/"
+deps = ["pytest-cov"]
+note = "Geospatial operations with base Python dependencies. No external PostGIS service."
+
+[sqlalchemy]
+repo = "sqlalchemy/sqlalchemy"
+revision = "9f43c7299ec2aa8a73b2d98cfaaae5f0d952220b"
+evidence = "noxfile.py#L274-L278"
+command = "python -m pytest -n4 -q --nomemory --notimingintensive --nomypy test/base test/engine/test_processors.py test/sql/test_resultset.py"
+workers = 4
+group = "tests"
+note = "Database toolkit. Reduced wheel scope from noxfile.py lines 58–65. Requires a C compiler."
+
+[dask]
+repo = "dask/dask"
+revision = "b1e40047e49b0153ed2273a0614e5d418879ed50"
+evidence = "pixi.toml#L301-L314"
+command = "pytest --cov --cov-report=xml --junit-xml=pytest.xml --dist loadgroup -n auto --runslow"
+deps = ["pytest-cov", "pytest-mock", "pytest-rerunfailures", "pytest-timeout", "pytest-reportlog"]
+note = "Task scheduling. Pixi test-ci with the non-optional dependency set, including slow tests."
+
+[sanic]
+repo = "sanic-org/sanic"
+revision = "5ffc7b3710838eaf016d2f9612a86a08626915e5"
+evidence = "tox.ini#L5-L17"
+command = "pytest -n 3 --dist loadgroup tests"
+workers = 3
+deps = ["sanic-routing", "httptools", "uvloop", "ujson", "aiofiles", "websockets", "multidict<7", "html5tagger", "tracerite", "typing-extensions", "sanic-testing", "pytest-cov", "pytest-sanic", "pytest-benchmark", "beautifulsoup4", "chardet==3.*", "ruff", "bandit", "mypy", "docutils", "uvicorn", "slotscheck<1", "types-ujson", "aioquic", "httpx"]
+note = "Web server. Legacy setup.py test and HTTP/3 dependencies. Uses xdist_group."
+
+[xarray]
+repo = "pydata/xarray"
+revision = "ebba4512849265a130313e068d45a3c8bca25ee9"
+evidence = ".github/workflows/ci.yaml#L181-L185"
+command = "python -m pytest -n 4 --timeout 180 --cov=xarray --cov-report=xml --junitxml=pytest.xml"
+workers = 4
+deps = ["hypothesis", "jinja2", "pytest-asyncio", "pytest-cov", "pytest-env", "pytest-mypy-plugins", "pytest-reportlog", "pytest-timeout", "pytest-accept", "pytest-github-actions-annotate-failures", "pytz"]
+note = "Labeled arrays. Default worker count and core test plugins from pixi.toml. No optional data backends."

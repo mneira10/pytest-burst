@@ -2,6 +2,8 @@
 
 import json
 import os
+import time
+from pathlib import Path
 
 import _base_probe as base
 import pytest
@@ -17,6 +19,7 @@ def _isolate():
         "PYTEST_BURST_EXECUTABLE",
         "PYTHONPATH",
         "BURST_BENCH_TRACE",
+        "BURST_BENCH_PLUGIN_DIR",
     ):
         os.environ.pop(key, None)
     if os.environ.pop("BURST_BENCH_NESTED", None):
@@ -37,8 +40,20 @@ def _save_assignment():
 
 
 def pytest_sessionstart(session):
-    global burst_worker, current, selected
+    global burst_worker, current, selected, first_call
     base.pytest_sessionstart(session)
+    first_call = None
+    if directory := os.environ.get("BURST_BENCH_PLUGIN_DIR"):
+        manager = session.config.pluginmanager
+        plugins = sorted(
+            (manager.get_name(plugin), dist.project_name)
+            for plugin, dist in manager.list_plugin_distinfo()
+            if manager.get_name(plugin) not in {"burst", "xdist", "xdist.looponfail"}
+        )
+        path = Path(directory) / os.environ.get("PYTEST_XDIST_WORKER", "main")
+        session.config.add_cleanup(
+            lambda: path.write_text(json.dumps([plugins, first_call]), encoding="utf-8")
+        )
     burst_worker = os.environ.get("PYTEST_BURST_WORKER") == "1"
     current = None
     selected = []
@@ -73,7 +88,12 @@ def pytest_runtest_setup(item):
         current = item.session.items
 
 
-pytest_runtest_call = base.pytest_runtest_call
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_call(item):
+    global first_call
+    if first_call is None:
+        first_call = time.monotonic_ns()
+    base.pytest_runtest_call(item)
 
 
 def pytest_runtest_logreport(report):
