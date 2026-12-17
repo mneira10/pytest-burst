@@ -77,9 +77,10 @@ launch nested pytest during early plugin loading or fallback collection.
    the same file. The harness detects those requests from the original targets
    and checks that each file runs on one worker. Streaming Burst workers
    replace their item lists per file and must execute their own selections.
-   The adapter snapshots each list on its first setup and reads idle workers'
-   lists at cleanup. The harness checks worker IDs, engine identity, selection
-   counts and the controller's selected count against the serial run.
+   The adapter reads each list after execution so a transferred suffix
+   counts only on its recipient. It reads idle workers' lists at cleanup.
+   The harness checks worker IDs, engine identity, selection counts and
+   the controller's selected count against the serial run.
 3. Per node, the local trace must show setup, one call hook, a call report
    and teardown in order. Skipped setup has no call. The controller's
    forwarded reports must agree independently, including for native Burst.
