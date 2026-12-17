@@ -13,6 +13,7 @@ pub(crate) struct Task {
 
 enum Phase {
     Collecting,
+    CollectingPlacement,
     Preparing,
     Prepared,
     Releasing,
@@ -26,6 +27,13 @@ impl Task {
         Self {
             id,
             phase: Phase::Collecting,
+        }
+    }
+
+    pub fn placement(id: u64) -> Self {
+        Self {
+            id,
+            phase: Phase::CollectingPlacement,
         }
     }
 
@@ -65,6 +73,14 @@ impl Task {
             ));
         }
         match (&mut self.phase, event) {
+            // A placement manifest permits collection reports and completion
+            // only. Executing an item requires a separate unit assignment.
+            (Phase::CollectingPlacement, WorkerEvent::Placement { .. }) => {
+                self.phase = Phase::Running(Selection::new(&[])?);
+            }
+            (Phase::CollectingPlacement, _) => {
+                return Err("missing placement acknowledgement".into());
+            }
             (Phase::Preparing, WorkerEvent::Prepared { .. }) => self.phase = Phase::Prepared,
             (Phase::Releasing, WorkerEvent::Released { .. }) => self.phase = Phase::Released,
             (_, WorkerEvent::Prepared { .. } | WorkerEvent::Released { .. }) => {
@@ -78,7 +94,7 @@ impl Task {
             (Phase::Collecting | Phase::Starting(_), WorkerEvent::Collected { nodeids, .. }) => {
                 self.phase = Phase::Running(Selection::new(nodeids)?);
             }
-            (Phase::Running(_), WorkerEvent::Collected { .. }) => {
+            (Phase::Running(_), WorkerEvent::Collected { .. } | WorkerEvent::Placement { .. }) => {
                 return Err("duplicate collected acknowledgement".into());
             }
             (Phase::Running(selection), WorkerEvent::CollectReport { data, .. }) => {

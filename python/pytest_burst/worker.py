@@ -111,6 +111,11 @@ class Worker:
         self.send("ready")
         while True:
             command = self.receive()
+            if not seen and command.get("type") == "collect_placement":
+                from ._placement import serve_placement
+
+                self.shutdown_status = serve_placement(self, session, command)
+                return self.shutdown_status
             if command.get("type") == "shutdown":
                 if not status and not session.testscollected:
                     status = ExitCode.NO_TESTS_COLLECTED

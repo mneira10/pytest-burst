@@ -58,7 +58,7 @@ def pytest_load_initial_conftests(
             "no",
         ),
         default="no",
-        help="Distribution mode (default with -n: worksteal)",
+        help="Distribute by worksteal (default with -n), loadfile, loadscope or loadgroup",
     )
     group.addoption("--testrunuid", help="Shared test run identifier")
 
@@ -67,6 +67,15 @@ def pytest_load_initial_conftests(
     early_config.known_args_namespace.file_or_dir = parser.parse_known_args(
         args
     ).file_or_dir
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if not _xdist(config):
+        config.addinivalue_line(
+            "markers",
+            "xdist_group(name): keep tests with the same combined group on one "
+            "worker with --dist=loadgroup",
+        )
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
@@ -133,7 +142,7 @@ def _fallback(config: pytest.Config, reason: str) -> None:
 
 def _unsupported(config: pytest.Config) -> str | None:
     options = config.option
-    if options.dist != "worksteal":
+    if options.dist not in ("worksteal", "loadfile", "loadscope", "loadgroup"):
         return f"--dist={options.dist} is unsupported"
     if options.collectonly:
         return "--collect-only requires full collection"

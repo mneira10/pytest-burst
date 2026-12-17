@@ -51,6 +51,16 @@ pub enum WorkerCommand {
     Init {
         args: Vec<String>,
     },
+    CollectPlacement {
+        task_id: u64,
+        dist: String,
+        paths: Vec<String>,
+    },
+    RunPlacement {
+        task_id: u64,
+        indices: Vec<usize>,
+        next_index: Option<usize>,
+    },
     Run {
         task_id: u64,
         path: String,
@@ -82,6 +92,12 @@ pub enum WorkerCommand {
 pub enum WorkerEvent {
     #[serde(deserialize_with = "empty_body")]
     Ready,
+    /// Full ordered collection, with an optional placement key per occurrence.
+    /// Only a subsequent RunPlacement authorizes execution.
+    Placement {
+        task_id: u64,
+        items: Vec<(String, Option<String>)>,
+    },
     Collected {
         task_id: u64,
         nodeids: Vec<String>,
@@ -121,7 +137,8 @@ pub enum WorkerEvent {
 impl WorkerEvent {
     pub fn task_id(&self) -> Option<u64> {
         match self {
-            Self::Collected { task_id, .. }
+            Self::Placement { task_id, .. }
+            | Self::Collected { task_id, .. }
             | Self::Report { task_id, .. }
             | Self::CollectReport { task_id, .. }
             | Self::Prepared { task_id, .. }

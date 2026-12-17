@@ -243,7 +243,7 @@ def test_invalid_count(project, tmp_path, args):
         ((), {"FAKE_PREFLIGHT": "global selection hook"}, "global selection hook"),
         ((), {"FAKE_MODE": "fallback"}, "unsupported target"),
         (("-x",), {}, "maxfail"),
-        (("--dist=loadscope",), {}, "loadscope"),
+        (("--dist=load",), {}, "--dist=load"),
         (("--collect-only",), {}, "collect-only"),
     ],
 )
