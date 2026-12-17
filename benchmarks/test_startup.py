@@ -161,3 +161,10 @@ def test_reusable_build_and_bad_run(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="expected 3"):
         startup.run(options, tmp_path / "next")
     assert not (options.output / "results.json").exists()
+
+    (out / "build" / "pytest_burst" / "plugin.py").write_text("# accidental edit")
+    with pytest.raises(ValueError, match="saved build no longer matches"):
+        startup.run(options, tmp_path / "edited")
+    (out / "results.json").write_text("{}")
+    with pytest.raises(ValueError, match="missing or invalid build hash"):
+        startup.run(options, tmp_path / "invalid")

@@ -34,8 +34,9 @@ and the current Python package before timing. Local edits count. Use a fresh
 `--output` directory to save the candidate in `build/` with `results.json`,
 including build hashes, machine details, options, per-worker timings, counts,
 and the summary. With `--against`, only use trusted local output. The runner
-executes the saved build again on the same workloads, alternating which build
-runs first. Both copies begin with empty Burst bytecode caches. Leave the
+checks the copied build against its hash in `results.json` to catch accidental
+edits, then runs both builds on the same workloads, alternating which runs
+first. Both copies begin with empty Burst bytecode caches. Leave the
 machine idle and run one benchmark at a time. If repeated launches heat up
 the machine, add `--cooldown 5` to pause five seconds between samples.
 Pauses are outside the timed interval and disabled by default.

@@ -222,20 +222,31 @@ def report(summary, paired):
 
 def run(options, work):
     builds = {}
+    hashes = {}
     if options.against:
         # Give both builds fresh Python caches and leave the saved build alone.
         builds["baseline"] = work / "baseline"
         shutil.copytree(
             options.against / "build", builds["baseline"], ignore=NO_BYTECODE
         )
+        saved = options.against / "results.json"
+        try:
+            previous = json.loads(saved.read_text(encoding="utf-8"))
+            expected = previous["builds"]["candidate"]
+        except (KeyError, TypeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"missing or invalid build hash in {saved}") from exc
+        hashes["baseline"] = fingerprint(builds["baseline"])
+        if hashes["baseline"] != expected:
+            raise ValueError(f"saved build no longer matches {saved}")
     builds["candidate"] = work / "candidate"
     build(builds["candidate"])
+    hashes["candidate"] = fingerprint(builds["candidate"])
     metadata = {
         "started": datetime.now(timezone.utc).isoformat(),
         "machine": bench.machine(),
         "options": vars(options),
         "weights": {shape: WEIGHTS[shape] for shape in options.suites},
-        "builds": {name: fingerprint(folder) for name, folder in builds.items()},
+        "builds": hashes,
         "command": bench.command(ENGINE, False),
     }
     rows = list(rounds(builds, options))
