@@ -60,6 +60,26 @@ pytest -p no:xdist -p no:xdist.looponfail -n auto --dist=worksteal  # Burst
 pytest -p no:burst -n auto --dist=worksteal                        # xdist
 ```
 
+### Worksteal benchmarks
+
+We spread 10,000 lightweight parametrized tests across 100 or 1,000 files
+in one directory. Each cell shows **median wall time from launch to exit**
+over three fresh runs with two workers and `-n auto --dist=worksteal`.
+
+| Host | Files | pytest-xdist | Burst via pytest | Native `burst` |
+| --- | ---: | ---: | ---: | ---: |
+| Linux | 100 | 6.51 s | 5.02 s | 4.87 s |
+| Linux | 1,000 | 8.73 s | 6.18 s | 6.24 s |
+| macOS | 100 | 4.81 s | 3.22 s | 3.82 s |
+| macOS | 1,000 | 7.33 s | 4.89 s | 5.17 s |
+| Windows | 100 | 9.06 s | 6.77 s | 6.73 s |
+| Windows | 1,000 | 13.06 s | 9.34 s | 9.45 s |
+
+Both Burst commands had lower medians than xdist in all six cases. In one
+100-file macOS round, the Burst plugin took 5.20 s versus 4.81 s for xdist.
+Three rounds on hosted runners give limited evidence for other suites.
+See the [raw timings and reproduction steps](benchmarks/studies/collection_767eed9/README.md).
+
 ### Scheduling and selection
 
 In the default `worksteal` mode, workers collect files as they arrive. Burst
