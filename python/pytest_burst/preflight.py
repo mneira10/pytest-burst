@@ -8,6 +8,7 @@ module and changes to the tree after this check are outside this guarantee.
 
 from __future__ import annotations
 
+import glob
 import os
 import stat
 from fnmatch import fnmatch
@@ -16,7 +17,8 @@ from types import ModuleType
 
 import pytest
 from _pytest.config import default_plugins
-from _pytest.main import _in_venv
+from _pytest.main import pytest_ignore_collect
+from _pytest.python import path_matches_patterns
 
 # Use the default plugins of the running pytest (e.g. subtests in pytest 9).
 # Registration names can be chosen by any plugin, so check the implementation.
@@ -29,19 +31,6 @@ _TRUSTED_MODULES = {
 }
 _PER_TEST_HOOKS = {"pytest_generate_tests", "pytest_make_parametrize_id"}
 
-# Keep the first milestone to the default Python discovery rules.
-_PYTHON_FILES = ["test_*.py", "*_test.py"]
-_NORECURSEDIRS = [
-    "*.egg",
-    ".*",
-    "_darcs",
-    "build",
-    "CVS",
-    "dist",
-    "node_modules",
-    "venv",
-    "{arch}",
-]
 _FULL_RUN_OPTIONS = (
     "--collect-only",
     "--fixtures",
@@ -49,8 +38,6 @@ _FULL_RUN_OPTIONS = (
     "--setup-only",
     "--setup-plan",
     "--pyargs",
-    "--ignore",
-    "--ignore-glob",
     "--collect-in-virtualenv",
     "--keep-duplicates",
     "--doctest-modules",
@@ -119,69 +106,204 @@ def _plugin_reason(manager: pytest.PytestPluginManager) -> str | None:
     return None
 
 
-def _directory_reason(config: pytest.Config, root: Path) -> str | None:
-    """Check only the selected trees, without materializing a list of files."""
+def _unsupported_path(value: str) -> bool:
+    # Rust collapses leading // on POSIX. On Windows, drive-relative paths
+    # depend on per-drive state and rooted paths changed meaning in Python 3.13.
+    if os.name != "nt":
+        return value.startswith("//")
+    path = Path(value)
+    return (
+        bool(path.drive) != bool(path.root)
+        or len(path.drive) > 2  # UNC and device prefixes
+        or not value.isascii()  # normcase can use Windows-specific case mappings
+    )
+
+
+def _is_link(path: Path | os.DirEntry[str]) -> bool:
+    # Directory junctions can also create cycles on Windows.
+    return path.is_symlink() or (
+        os.name == "nt"
+        and bool(
+            path.stat(follow_symlinks=False).st_file_attributes
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+    )
+
+
+def _pattern_reason(config: pytest.Config) -> str | None:
+    """Limit native matching to literal text, stars and question marks."""
+    for option, values in (
+        ("python_files", config.getini("python_files")),
+        ("norecursedirs", config.getini("norecursedirs")),
+        ("--ignore", config.option.ignore or ()),
+        ("--ignore-glob", config.option.ignore_glob or ()),
+    ):
+        for value in values:
+            if not isinstance(value, str) or _unsupported_path(value):
+                return f"unsupported {option} path"
+            value.encode("utf-8")
+            # --ignore compares paths literally. Ignore globs, unlike the
+            # two ini options, are made absolute before fnmatch.
+            if option == "--ignore-glob":
+                value = os.path.abspath(value)
+            if option != "--ignore" and "[" in value:
+                return f"unsupported {option} pattern {value}"
+    return None
+
+
+def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | None:
+    """Workers start without positional args, before receiving a file."""
+    if config.option.noconftest or config.args_source != pytest.Config.ArgsSource.ARGS:
+        return None
+    cwd = config.invocation_params.dir
+    testpaths = config.getini("testpaths") if cwd == config.rootpath else []
+    # Avoid expanding a potentially recursive glob just to check startup.
+    if any(glob.has_magic(p) or "::" in p for p in testpaths):
+        return "ambiguous worker conftests from testpaths"
+    anchors = [Path(os.path.abspath(p)) for p in testpaths if Path(p).exists()]
     manager = config.pluginmanager
-    doctest = manager.hasplugin("doctest")
-    pending = [root]
+    for anchor in anchors or [cwd]:
+        if anchor in paths:  # Already checked the same initial conftests.
+            continue
+        # Pytest also loads conftests immediately below test* directories
+        # before applying ignores. Never import an unseen one to check it.
+        if anchor.is_dir():
+            candidates = list(anchor.glob("test*/conftest.py"))
+        else:
+            anchor = anchor.parent
+            candidates = []
+        candidates.extend(
+            parent / "conftest.py" for parent in (anchor, *anchor.parents)
+        )
+        for path in candidates:
+            if (
+                manager._is_in_confcutdir(path.parent)
+                and not manager.hasplugin(str(path))
+                and path.is_file()
+            ):
+                return f"unloaded worker conftest {path}"
+    return None
+
+
+def _import_collision(
+    config: pytest.Config, names: dict[str, Path | None], parent: Path, name: str
+) -> bool:
+    """Separate workers can hide pytest's import-file-mismatch error.
+
+    Keep one parent reference per basename. Only check patterns and ignores
+    on repeats. None means selection is certain, including explicit files.
+    """
+    if name not in names:
+        names[name] = parent
+        return False
+
+    def selected(directory: Path) -> bool:
+        path = directory / name
+        return path_matches_patterns(path, config.getini("python_files")) and not (
+            pytest_ignore_collect(collection_path=path, config=config)
+        )
+
+    if not selected(parent):
+        return False
+    first = names[name]
+    names[name] = None
+    return first is None or selected(first)
+
+
+def _directory_reason(
+    config: pytest.Config, pending: list[Path], names: dict[str, Path | None]
+) -> str | None:
+    """Check selected trees once. Leave ordinary file matching to Rust."""
+    manager = config.pluginmanager
     while pending:
         directory = pending.pop()
         with os.scandir(directory) as entries:
             for entry in entries:
-                if entry.is_dir():
-                    if entry.name == "__pycache__" or any(
-                        fnmatch(entry.name, pattern) for pattern in _NORECURSEDIRS
-                    ):
-                        continue
-                    # Directory junctions can also create cycles on Windows.
-                    if entry.is_symlink() or (
-                        os.name == "nt"
-                        and entry.stat(follow_symlinks=False).st_file_attributes
-                        & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                    ):
-                        return f"symlink or junction at {entry.path}"
-                    child = Path(entry.path)
-                    if not _in_venv(child):
-                        pending.append(child)
-                elif (
-                    entry.name.casefold() == "conftest.py"
+                name = entry.name
+                if not name.isascii():
+                    # Rust requires UTF-8 paths, including non-test entries.
+                    name.encode("utf-8")
+                    if os.name == "nt":
+                        return f"unsupported Windows path {entry.path}"
+                is_dir = entry.is_dir()
+                # File ignores don't prevent loading a directory's conftest.
+                if (
+                    not is_dir
                     and not config.option.noconftest
+                    and name.casefold() == "conftest.py"
+                    and not manager.hasplugin(entry.path)
                 ):
-                    # pytest registers initial conftests by absolute path.
-                    if not manager.hasplugin(entry.path):
-                        return f"unloaded conftest {entry.path}"
-                elif doctest and fnmatch(entry.name, "test*.txt"):
+                    return f"unloaded conftest {entry.path}"
+                python_file = not is_dir and name.endswith(".py")
+                if (
+                    python_file
+                    and config.option.importmode != "importlib"
+                    and _import_collision(config, names, directory, name)
+                ):
+                    return f"possible import collision for {name}"
+                link = _is_link(entry) and (
+                    is_dir or python_file or not entry.is_file()
+                )
+                # Path.suffix differs between Python versions for e.g. ..py.
+                ambiguous = (is_dir or python_file) and (
+                    "[" in name
+                    or "::" in name
+                    or (name.startswith("..") and name.lstrip(".") == "py")
+                )
+                if not (is_dir or link or ambiguous or fnmatch(name, "test*.txt")):
+                    continue
+                # Use pytest's built-in predicate directly, never invoke hooks.
+                # Only directories and potential hazards need a lookup here.
+                child = Path(entry.path)
+                if pytest_ignore_collect(collection_path=child, config=config):
+                    continue
+                if link:
+                    return f"symlink or junction at {entry.path}"
+                if ambiguous:
+                    return f"ambiguous pytest path {entry.path}"
+                if is_dir:
+                    pending.append(child)
+                else:
+                    # Rust also rejects these with -p no:doctest.
                     return f"possible doctest {entry.path}"
-                elif entry.is_symlink() and entry.name.endswith(".py"):
-                    return f"symlinked Python file {entry.path}"
     return None
 
 
 def _target_reason(config: pytest.Config) -> str | None:
     paths: set[Path] = set()
     directories = []
+    names: dict[str, Path | None] = {}
     for arg in config.args:  # Includes pytest's expansion of testpaths.
+        arg.encode("utf-8")
         filename, separator, _ = arg.partition("::")
         path = Path(os.path.abspath(config.invocation_params.dir / filename))
-        if path in paths or "[" in filename:
+        if (
+            path in paths
+            or "[" in str(path)
+            or "::" in str(path)
+            or _unsupported_path(filename)
+            or _unsupported_path(str(path))
+        ):
             return f"ambiguous collection target {arg}"
-        if path.is_symlink():
+        if _is_link(path):
             return f"symlinked collection target {arg}"
         paths.add(path)
         if path.is_dir() and not separator:
             directories.append(path)
         elif path.suffix != ".py" or not path.is_file():
             return f"unsupported collection target {arg}"
+        elif config.option.importmode != "importlib":
+            if path.name in names:
+                return f"possible import collision for {path.name}"
+            names[path.name] = None
 
     # pytest 8 and 9 handle duplicate and overlapping arguments differently.
     for path in paths:
         if any(parent in paths for parent in path.parents):
             return f"overlapping collection target {path}"
-    for directory in directories:
-        reason = _directory_reason(config, directory)
-        if reason:
-            return reason
-    return None
+    return _worker_conftest_reason(config, paths) or _directory_reason(
+        config, directories, names
+    )
 
 
 def fallback_reason(config: pytest.Config) -> str | None:
@@ -207,12 +329,9 @@ def fallback_reason(config: pytest.Config) -> str | None:
     unknown = config._get_unknown_ini_keys()
     if unknown:
         return f"unknown pytest configuration option {min(unknown)}"
-    if config.getini("python_files") != _PYTHON_FILES:
-        return "custom python_files patterns"
-    if config.getini("norecursedirs") != _NORECURSEDIRS:
-        return "custom norecursedirs patterns"
-
     try:
-        return _target_reason(config)
-    except OSError as error:
+        if Path.cwd() != config.invocation_params.dir:
+            return "working directory changed before collection"
+        return _pattern_reason(config) or _target_reason(config)
+    except (OSError, UnicodeError) as error:
         return f"cannot inspect collection paths ({error})"

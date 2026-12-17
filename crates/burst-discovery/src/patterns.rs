@@ -94,7 +94,9 @@ impl Patterns {
                 match fs::metadata(&marker) {
                     Ok(info) if info.is_file() => return Ok(true),
                     Ok(_) => {}
-                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    // A plain file named conda-meta cannot contain history.
+                    Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                    Err(err) if err.kind() == ErrorKind::NotADirectory => continue,
                     Err(err) => return Err(err).at(&marker),
                 }
             }

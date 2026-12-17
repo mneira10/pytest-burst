@@ -192,7 +192,10 @@ def test_ignored_directories_and_blocked_plugins(tmp_path):
     write(tmp_path / "env/lib/conftest.py", "raise AssertionError('ignored')")
     write(tmp_path / "test_doc.txt", ">>> 1\n1")
     assert "doctest" in decide(tmp_path)
-    assert decide(tmp_path, "-p", "no:doctest", "-p", "no:cacheprovider") is None
+    # Native discovery rejects potential doctests even if the plugin is off.
+    blocked = ("-p", "no:doctest", "-p", "no:cacheprovider")
+    assert "doctest" in decide(tmp_path, *blocked)
+    assert decide(tmp_path, *blocked, "--ignore=test_doc.txt") is None
 
 
 def test_recursive_symlinks_fail_closed(tmp_path):
@@ -292,12 +295,12 @@ def test_looponfail_must_be_inactive_and_have_only_known_hooks(tmp_path):
         (["--lf"], "--last-failed"),
         (["--nf"], "--new-first"),
         (["--sw"], "--stepwise"),
-        (["--ignore=tests"], "--ignore"),
+        (["--ignore=//host/share"], "--ignore"),
         (["--doctest-modules"], "--doctest-modules"),
         (["--pyargs"], "--pyargs"),
         (["-x"], "--maxfail"),
         (["-p", "no:python"], "Python collector"),
-        (["-o", "python_files=spec*.py"], "python_files"),
+        (["-o", "python_files=spec[ab].py"], "python_files"),
     ],
 )
 def test_effective_options(tmp_path, args, risk):
@@ -308,7 +311,7 @@ def test_effective_options(tmp_path, args, risk):
     ("setting", "risk"),
     [
         ("addopts = --ff", "--failed-first"),
-        ("norecursedirs = generated", "norecursedirs"),
+        ("norecursedirs = generated[0-9]", "norecursedirs"),
         ("unexpected_key = yes", "unexpected_key"),
     ],
 )
