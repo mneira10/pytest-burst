@@ -19,9 +19,7 @@ to pytest in order, including parameter IDs containing spaces, brackets or
 `::`. An invalid selector stops all files before execution. After workers agree,
 each file forms one unit and idle workers can steal unstarted units. The
 streaming file checks, duration history and opt-in file splitting do not
-apply to this path. Explicit placement modes keep their normal keys. Preflight
-still checks the requested mode, so a conftest with
-`pytest_collection_modifyitems` needs an explicit placement mode.
+apply to this path. Explicit placement modes keep their normal keys.
 
 | Mode | Tests kept together |
 | --- | --- |
@@ -53,6 +51,45 @@ converts names to strings, removes duplicates, sorts and joins with `_`.
 A single mark named `db_east` therefore matches the pair `db` and `east`.
 Pytest's node IDs are preserved.
 
+## Project collection hooks
+
+With a single supported `pytest_collection_modifyitems` in an already loaded
+`conftest.py`, keep using `pytest -n auto --dist=worksteal` or `burst`. After
+the normal preflight checks, Burst announces the switch to `--dist=loadfile`
+and names the conftest. Each worker runs pytest collection once with all
+the requested paths. For example, this hook can drop a test based on a test
+in a different file.
+
+```python
+def pytest_collection_modifyitems(config, items):
+    if any(item.name == "test_live" for item in items):
+        drop = [item for item in items if item.name == "test_stub"]
+        items[:] = [item for item in items if item not in drop]
+        config.hook.pytest_deselected(items=drop)
+```
+
+Pytest applies the hook alongside `-k`, `-m` and `--deselect` in normal hook
+order. Workers must agree on the final ordered IDs and file keys before any
+test starts. Burst keeps files whole and skips duration history and splitting.
+With one worker the complete order is preserved, including interleaved files.
+Use `-n 0` when a hook or import must run only once in the controller.
+
+Automatic switching is deliberately limited. Burst checks the loaded function
+and its source without calling it. It recognizes a top-level definition,
+optionally decorated with `@pytest.hookimpl(tryfirst=True)` or `trylast=True`,
+using simple loops, comprehensions, item names and IDs, list operations,
+marks such as `item.add_marker(pytest.mark.slow)` and the deselection call
+above. The conftest can also contain imports, function definitions and simple
+constant assignments. Wrappers, conditional registration, project helper
+calls, I/O in the hook, custom options and reads of worker state or
+`config.option` keep worksteal serial. So do other unsupported hooks and
+conftests that workers might miss at startup.
+
+This syntax check cannot prove repeatability. Keep imports, item metadata
+and marks deterministic. An explicit placement mode still allows more
+complex `pytest_collection_modifyitems` hooks if all other checks pass.
+Choose it only when the hook can safely run once on every worker.
+
 ## Execution and limits
 
 - Each worker collects the full selection once before execution. This costs
@@ -76,9 +113,9 @@ Pytest's node IDs are preserved.
   terminal's deselection count. A fully deselected run exits with code 5.
   A missing node exits with code 4. Burst reports the same collection
   diagnostic only once across workers.
-- Rust schedules whole units, largest item counts first, preserving
-  collection order within each unit. Each worker reserves up to one more
-  unit so pytest sees the actual next item for fixture teardown. Idle
+- With multiple workers, Rust schedules whole units, largest item counts
+  first, preserving collection order within each unit. Each worker reserves
+  up to one more unit so pytest sees the actual next item for teardown. Idle
   workers can steal only entire unclaimed units. Set `PYTEST_BURST_TRACE=1`
   to see assignments and steals, identified by the first node ID in a unit.
 - A single unit can use only one worker. Different units may use the same

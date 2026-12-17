@@ -11,7 +11,7 @@ from .project import BURST, XDIST, run
 MODES = ("loadfile", "loadscope", "loadgroup")
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ["worksteal", *MODES])
 def test_one_worker_preserves_interleaved_hook_order(tmp_path, mode):
     files = {
         "conftest.py": """

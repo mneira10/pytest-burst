@@ -134,9 +134,9 @@ before assigning any tests**.
 - Repeated or overlapping selectors, such as a class and one of its methods,
   a function and one of its parameters, a file and a node in it, overlapping
   directories, or `--keep-duplicates`. Pytest versions differ on these cases.
-- Suite-wide hooks such as `pytest_collection_modifyitems` in worksteal mode.
-  For this hook in an already loaded conftest, try `--dist=loadfile` so
-  each worker sees the full selection.
+- Suite-wide hooks outside the [supported selection patterns](docs/placement.md#project-collection-hooks).
+  For a simple `pytest_collection_modifyitems` in an already loaded conftest,
+  worksteal announces a switch to `loadfile` so each worker sees the full selection.
 
 Use xdist for remote execution or custom schedulers.
 
