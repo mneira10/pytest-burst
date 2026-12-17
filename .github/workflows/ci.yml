@@ -60,3 +60,12 @@ jobs:
         run: |
           uv pip install "pytest-xdist>=3.6,<4"
           uv run --no-project python -m pytest tests/plugin tests/acceptance tests/packaging
+
+      - name: Test the benchmark harness and smoke all four cold engines
+        if: matrix.os == 'ubuntu-latest' && matrix.versions.python == '3.14'
+        run: |
+          uv venv --python ${{ matrix.versions.python }} benchmarks/.venv
+          source benchmarks/.venv/bin/activate
+          uv pip install -r benchmarks/requirements.txt dist/*.whl
+          uv pip check
+          python -m pytest -q benchmarks tests/benchmark_ci/smoke.py
