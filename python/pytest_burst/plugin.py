@@ -9,6 +9,8 @@ from collections.abc import Generator
 
 import pytest
 
+from ._controller import ControllerError, run
+
 _workers = pytest.StashKey[int]()
 
 
@@ -193,9 +195,6 @@ def pytest_runtestloop(session: pytest.Session) -> bool | None:
     config = session.config
     if _workers not in config.stash:
         return None
-
-    from ._controller import ControllerError, run
-
     try:
         status, fallback = run(session, config.stash[_workers], _uid(config))
     except ControllerError as exc:
