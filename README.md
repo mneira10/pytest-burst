@@ -186,18 +186,16 @@ to run in parallel with their existing pytest commands and plugins, match
 serial pytest's selected tests and outcomes, and finish faster than pytest-xdist.
 Count serial fallbacks and incompatible projects in the total.
 
-- [ ] **Compatibility.** Support active pytest-cov, pytest-randomly,
-  pytest-socket and common project collection hooks without changing test
-  selection, fixture behavior or reporting.
-- [ ] **Real projects.** Pin 20–30 projects that use pytest-xdist. Compare
-  Burst, xdist and serial pytest locally. Record worker activity, fallbacks,
-  time to first test and total wall time for each project.
-- [ ] **Startup.** Measure the cost of starting Python and pytest. Evaluate
-  persistent workers with fresh test state between runs and invalidation
-  when code, configuration or dependencies change.
-- [ ] **Distribution.** Verify the [release candidate](docs/releasing.md),
-  publish tagged wheels to PyPI and test switching from pytest-xdist in a
-  clean environment without a Rust toolchain.
+- [ ] **Real projects.** Run the [20 pinned pytest-xdist projects](benchmarks/corpus/README.md)
+  locally with serial pytest, xdist and Burst. Record worker activity,
+  fallbacks, time to first call and wall time. The goal requires 18 wins.
+- [ ] **Compatibility.** Use the recorded fallbacks to prioritize additional
+  plugin options and project hooks. Check selection, fixture behavior and
+  reporting against serial pytest.
+- [ ] **Failure reports.** Preserve pytest 8.4's comparison details when an
+  equality assertion fails on a worker.
+- [ ] **Distribution.** Verify the [release candidate](docs/releasing.md)
+  and publish tagged wheels to PyPI.
 
 ### Local execution and compatibility
 
@@ -207,6 +205,10 @@ Count serial fallbacks and incompatible projects in the total.
 - [x] Reject stale work and missing or duplicate reports.
 - [x] Share worker counts, caps and serial mode across both entry points.
 - [x] Test plugin selection and reject ambiguous parallel requests.
+- [x] Support the documented configurations of [pytest-cov](docs/coverage.md),
+  [pytest-randomly](docs/randomly.md), [pytest-socket](docs/pytest-socket.md)
+  and [project collection hooks](docs/placement.md).
+- [x] Give workers separate temporary directories for supported `--basetemp` paths.
 - [x] Check worker IDs, run IDs and the corresponding xdist environment variables.
 - [x] Test selectors, config files, nested `conftest.py`, generated parameters
   and full collection for cross-file deselection.
@@ -214,6 +216,8 @@ Count serial fallbacks and incompatible projects in the total.
   across successes, failures, skips, xfails, collection errors and empty runs.
 - [x] Test serial `-x`, POSIX Ctrl-C and survivor teardown after worker crashes.
 - [x] Build a [wheel](tests/packaging/README.md) and smoke-test both commands.
+- [x] Test [switching from pytest-xdist to a prebuilt wheel](docs/migration.md)
+  in a clean environment without a Rust toolchain.
 - [x] Run Rust and installed-wheel tests in [CI](.github/workflows/ci.yml) on
   Linux, macOS and Windows with Python 3.10/pytest 8.4 and Python 3.14/pytest 9.
 
@@ -227,6 +231,9 @@ Count serial fallbacks and incompatible projects in the total.
   the initial implementation.
 - [x] Choose splits automatically based on estimated savings, collection and
   fixture costs. See the [local measurements](benchmarks/studies/adaptive/README.md).
+- [x] [Measure Python and pytest startup and test worker reuse](benchmarks/studies/worker_reuse/README.md)
+  across changes to tests, configuration and dependencies. Burst starts
+  fresh processes because a preloaded parent can retain stale imports.
 
 ### Beyond v1
 
