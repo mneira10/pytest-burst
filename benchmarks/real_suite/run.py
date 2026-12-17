@@ -49,6 +49,18 @@ def machine():
     }
 
 
+def grouped_selectors(targets):
+    """Predict full-file placement from the request, independently of traces."""
+    first = {}
+    for target in targets:
+        path, _, selector = target.partition("::")
+        if selector:
+            key = os.path.normcase(os.path.abspath(path))
+            if first.setdefault(key, selector) != selector:
+                return True
+    return False
+
+
 def invoke(options, engine, kind, expected=None, reference=None):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -79,7 +91,13 @@ def invoke(options, engine, kind, expected=None, reference=None):
 
         fallback = FALLBACK in output
         actual, first, active, calls = validate(
-            sessions, engine, options.workers, expected, reference, fallback
+            sessions,
+            engine,
+            options.workers,
+            expected,
+            reference,
+            fallback,
+            grouped=grouped_selectors(options.targets),
         )
         mode = "serial" if engine == "serial" else "parallel"
         return actual, {

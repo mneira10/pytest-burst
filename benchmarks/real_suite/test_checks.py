@@ -19,8 +19,8 @@ def sessions():
     }
 
 
-def check(sessions, engine="burst", fallback=False, reference=REFERENCE):
-    return validate(sessions, engine, 2, EXPECTED, reference, fallback)
+def check(sessions, engine="burst", fallback=False, reference=REFERENCE, grouped=False):
+    return validate(sessions, engine, 2, EXPECTED, reference, fallback, grouped=grouped)
 
 
 def test_collect_only_preserves_multiplicity():
@@ -56,6 +56,42 @@ def test_each_xdist_worker_collects_the_whole_selection_even_when_idle(sessions)
     sessions["gw1"].selected = ["a", "a"]
     with pytest.raises(ValueError, match="selection"):
         check(sessions, "xdist")
+
+
+def test_grouped_burst_requires_the_entire_selection_on_idle_workers(sessions):
+    for worker in ("gw0", "gw1"):
+        sessions[worker].selected = ["a", "b"]
+        sessions[worker].collected = 2
+    sessions["gw0"].events["b"] = sessions["gw1"].events.pop("b")
+    sessions["gw1"].first = None
+    assert check(sessions, grouped=True) == (REFERENCE, 40, 1, 2)
+    # The same trace cannot pass as a streaming run.
+    with pytest.raises(ValueError, match="selection"):
+        check(sessions)
+    for wrong in ([], ["a"], ["a", "a"]):
+        sessions["gw1"].selected = wrong
+        sessions["gw1"].collected = len(wrong)
+        with pytest.raises(ValueError, match="selection"):
+            check(sessions, grouped=True)
+
+
+def test_grouped_burst_rejects_split_files_even_with_complete_reports(sessions):
+    nodes = ["test_a.py::test_one[a::b]", "test_a.py::test_two"]
+    for worker, node in zip(("gw0", "gw1"), nodes):
+        sessions[worker].selected = nodes
+        sessions[worker].collected = len(nodes)
+        sessions[worker].events = {node: CALLED}
+    sessions["main"].events = dict.fromkeys(nodes, PASSED)
+    with pytest.raises(ValueError, match="grouped file"):
+        validate(
+            sessions,
+            "burst",
+            2,
+            Counter(nodes),
+            sessions["main"].events,
+            False,
+            grouped=True,
+        )
 
 
 def test_reject_duplicate_and_wrong_selection_even_with_complete_reports(sessions):

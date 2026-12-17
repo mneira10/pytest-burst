@@ -95,7 +95,9 @@ def reports(events):
     return [events[0], events[2], events[3]]
 
 
-def validate(sessions, engine, workers, expected, reference, fallback):
+def validate(
+    sessions, engine, workers, expected, reference, fallback, *, grouped=False
+):
     burst = engine.startswith("burst")
     parallel = engine != "serial" and not fallback
     if fallback and not burst:
@@ -111,6 +113,9 @@ def validate(sessions, engine, workers, expected, reference, fallback):
 
     starts = []
     actual = {}
+    owners = {}
+    placement = parallel and burst and grouped
+    streaming = parallel and burst and not grouped
     for name in required or {"main"}:
         session = sessions[name]
         if session.workers != (workers if parallel else 0) or session.burst_worker != (
@@ -119,12 +124,10 @@ def validate(sessions, engine, workers, expected, reference, fallback):
             raise ValueError("wrong worker count or engine")
         if session.collected != len(session.selected):
             raise ValueError("incomplete selection")
-        # Check each xdist copy separately. Burst collects only assigned
-        # files, and must actually run every item from those files locally.
+        # Streaming Burst must run its entire local selection. Placement
+        # and xdist must collect the whole selection even on idle workers.
         selected = Counter(session.selected)
-        if selected != (
-            Counter(session.events.keys()) if parallel and burst else expected
-        ):
+        if selected != (Counter(session.events.keys()) if streaming else expected):
             raise ValueError("selection differs from expected items")
         if bool(session.events) != (session.first is not None):
             raise ValueError("missing or spurious setup timestamp")
@@ -133,6 +136,10 @@ def validate(sessions, engine, workers, expected, reference, fallback):
         for node, events in session.events.items():
             if node in actual:
                 raise ValueError("duplicate execution across workers")
+            if placement:
+                path = node.partition("::")[0]
+                if owners.setdefault(path, name) != name:
+                    raise ValueError("grouped file executed on multiple workers")
             actual[node] = reports(events)
 
     if Counter(actual.keys()) != expected:
