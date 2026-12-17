@@ -208,6 +208,10 @@ class Worker:
             and find_spec("pytest_burst.plugin") is not None
         ):
             pm.import_plugin("pytest_burst.plugin")
+        if coverage := os.environ.pop("_PYTEST_BURST_COVERAGE", None):
+            from ._coverage import start_worker
+
+            start_worker(early_config, coverage)
 
     @pytest.hookimpl(
         wrapper=True, trylast=True, specname="pytest_load_initial_conftests"

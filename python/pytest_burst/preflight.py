@@ -77,9 +77,15 @@ def _project_modifyitems(config: pytest.Config) -> list[HookImpl]:
 
 def _plugin_reason(config: pytest.Config) -> str | None:
     manager = config.pluginmanager
+    active_cov = None
     dist = config.getoption("dist", default=None)
     for name, plugin in manager.list_name_plugin():
         if plugin is None:  # Blocked with -p no:...
+            continue
+        if name == "_cov":
+            # Only the exact instance checked with its installed entry point.
+            if plugin is not active_cov:
+                return "pytest-cov controller without a verified entry point"
             continue
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             if "__getattr__" in vars(plugin):
@@ -119,6 +125,8 @@ def _plugin_reason(config: pytest.Config) -> str | None:
         if isinstance(plugin, ModuleType) and name in WORKER_PLUGINS:
             if reason := plugin_reason(config, name, plugin):
                 return reason
+            if name == "pytest_cov":
+                active_cov = manager.getplugin("_cov")
             continue
         # The benchmark harness loads its observer in both the controller
         # and workers. A changed hook set needs review before timing it.

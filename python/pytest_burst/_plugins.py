@@ -36,9 +36,8 @@ WORKER_PLUGINS = {
     ),
 }
 
-# Coverage needs xdist's node lifecycle and aggregation. Only admit the idle
-# option/fixture provider, including when options come from addopts. In
-# particular, --cov-fail-under=0 and --cov-precision=0 are explicit values.
+# Without the active _cov plugin only admit the idle option/fixture provider.
+# --cov-fail-under=0 and --cov-precision=0 are explicit values.
 _IDLE_COV = {
     "cov_source": [],
     "cov_report": {},
@@ -81,7 +80,7 @@ def worker_loading_reason(config: pytest.Config, name: str) -> str | None:
     return None
 
 
-def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str | None:
+def identity_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str | None:
     manager = config.pluginmanager
     project, module, hooks = WORKER_PLUGINS[name]
     # An arbitrary local module can shadow an installed entry point. Check
@@ -117,12 +116,22 @@ def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str |
         if dist.version not in {"0.7.0", "0.8.0", "0.8.1"}:
             return f"unsupported pytest-socket version {dist.version}"
         return worker_loading_reason(config, name)
+    return None
+
+
+def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str | None:
+    if reason := identity_reason(config, name, plugin):
+        return reason
     if name == "pytest_cov":
         options = {
             key: value
             for key, value in vars(config.option).items()
             if key.startswith(("cov_", "no_cov"))
         }
-        if manager.hasplugin("_cov") or options != _IDLE_COV:
+        if config.pluginmanager.hasplugin("_cov"):
+            from ._coverage import active_reason
+
+            return active_reason(config, plugin, options, _IDLE_COV)
+        if options != _IDLE_COV:
             return "pytest-cov options require regular pytest"
     return None

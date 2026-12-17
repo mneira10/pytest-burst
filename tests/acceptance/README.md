@@ -24,9 +24,14 @@ checks with real fixtures, autoload, explicit plugins and coverage thresholds,
 use a separate environment with the wheel and xdist installed, then run
 
 ```sh
-uv pip install pytest-mock Faker pytest-cov
-python -m pytest tests/acceptance/test_plugins.py
+uv pip install pytest-mock Faker 'pytest-cov>=7.0,<7.2' 'coverage>=7.10.6,<8'
+python -m pytest tests/acceptance/test_plugins.py tests/acceptance/test_coverage.py
 ```
+
+The coverage comparisons require two different workers to execute opposite
+branches and import separate modules. They compare the resulting lines, arcs,
+reports and threshold exits with serial pytest, and exercise worker failures
+and serial fallback.
 
 The grouped selector comparisons in `test_selectors.py` check parameter IDs,
 duplicate and overlapping targets, selection filters, missing nodes, fixture
