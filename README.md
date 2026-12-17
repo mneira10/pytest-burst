@@ -37,7 +37,8 @@ burst
 
 ## Migrate from pytest-xdist
 
-Replace pytest-xdist with the wheel in your test environment to keep
+If you have a prebuilt wheel, [try Burst without Rust](docs/migration.md)
+in a fresh environment. Replace pytest-xdist with the wheel to keep
 `pytest -n auto --dist=worksteal` unchanged. The `burst` command disables
 xdist and sets `-n auto --dist=worksteal` by default.
 

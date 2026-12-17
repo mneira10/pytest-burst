@@ -34,9 +34,14 @@ and Python plugin.
 Each wheel runs the [installed smoke tests](../tests/packaging/test_wheel.py)
 in fresh virtual environments with Python 3.10 / pytest 8.4 and Python 3.14 /
 pytest 9. Windows ARM64 uses 3.11 for the older pair because uv has no native
-3.10 build there. Both `pytest -n auto --dist=worksteal` and `burst` must
-execute the selected test exactly once. [Outcome checks](../tests/acceptance/test_behavior.py)
-also verify worker execution and exit codes for passing and failing runs.
+3.10 build there. The [migration check](migration.md) uses binary-only
+installs and runs `pytest -n auto --dist=worksteal` first with xdist, then
+with Burst in a separate environment. Both that command and `burst` must
+run the two test bodies exactly once on distinct workers. The check also
+exercises explicit plugin selection with both installed. [Outcome checks](../tests/acceptance/test_behavior.py)
+verify worker execution and exit codes for passing and failing runs.
+The source check compares the smoke script and its tests with the checkout
+because the wheel jobs execute them from the archive.
 The stage job checks the complete file set, version, metadata, license,
 package contents, plugin, executable, wheel tags and RECORD hashes before
 generating SHA-256 checksums.

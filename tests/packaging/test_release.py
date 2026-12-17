@@ -24,6 +24,11 @@ def release(tmp_path, monkeypatch):
         "Cargo.lock",
         "README.md",
         "LICENSE",
+        "tools/smoke_release.sh",
+        "tests/packaging/test_wheel.py",
+        "tests/acceptance/__init__.py",
+        "tests/acceptance/project.py",
+        "tests/acceptance/test_behavior.py",
         "src/main.rs",
         "crates/burst-runtime/Cargo.toml",
         "crates/burst-runtime/src/lib.rs",
@@ -102,10 +107,13 @@ def test_sdist_needs_locked_workspace(release, missing):
         )
 
 
-def test_stale_source_fails_even_at_the_same_version(release):
+@pytest.mark.parametrize(
+    "file", ["src/main.rs", "tools/smoke_release.sh", "tests/packaging/test_wheel.py"]
+)
+def test_stale_source_fails_even_at_the_same_version(release, file):
     dist = make_sdist(release)
-    (release.ROOT / "src/main.rs").write_bytes(b"newer")
-    with pytest.raises(ValueError, match="src/main.rs differs"):
+    (release.ROOT / file).write_bytes(b"newer")
+    with pytest.raises(ValueError, match=f"{file} differs"):
         release.check_release(dist, "refs/heads/main", set())
 
 

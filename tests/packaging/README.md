@@ -36,10 +36,24 @@ uv run --no-project python -m pytest tests/plugin tests/acceptance tests/packagi
 Pytest discovers `tests/` by default. This checkout disables entry-point
 autoloading for the outer pytest process through `addopts`. Run the smoke
 checks alone with `uv run --no-project python -m pytest tests/packaging`.
-They check the `pytest11` entry point `burst = pytest_burst.plugin`, verify
-that the installed distribution owns the executable on `PATH`, and run
-`pytest -n auto --dist=worksteal` and `burst test_example.py::test_installed`
-in temporary projects. Each invocation must execute the test exactly once.
-When xdist is present, the smoke projects select Burst through
-`PYTEST_ADDOPTS="-p no:xdist -p no:xdist.looponfail"`. Keep this setting
-local to the subprocess so the coexistence tests can exercise both plugins.
+They check the `pytest11` entry point `burst = pytest_burst.plugin` and
+verify that the installed distribution owns both the loaded module and the
+executable on `PATH`. In a temporary project, two test bodies wait for each
+other and record their worker IDs, PIDs and shared run ID. A serial fallback,
+wrong engine, duplicate or missing call fails the check. A separate
+`burst test_a.py::test_installed` run must leave the other file untouched.
+
+To check a [prebuilt wheel](../../docs/migration.md) without a Rust toolchain,
+set `BURST_WHEEL` to its path and run the same script as the release jobs.
+Use `UV_OFFLINE=1` with a cached interpreter and dependency wheels.
+
+```sh
+UV_OFFLINE=1 bash tools/smoke_release.sh "$BURST_WHEEL" 3.14 '9.*'
+```
+
+The script creates disposable xdist-only and Burst-only environments, then
+adds xdist to the latter. It sets `BURST_SMOKE_PLUGINS` for each stage so a
+missing or unexpected plugin fails the run. The child commands use ordinary
+plugin discovery, including the usage error for an ambiguous parallel run
+and both explicit choices. Passing an sdist instead exercises the separate
+source build, which requires Rust.
