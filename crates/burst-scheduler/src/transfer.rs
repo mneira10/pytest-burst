@@ -1,4 +1,4 @@
-//! A model of one proposed batch transfer, independent of file scheduling.
+//! Ownership of one batch transfer, independent of file scheduling.
 //! The caller must choose disjoint batches, unique transfer IDs and eligible
 //! workers. This module neither splits files nor decides when to do so.
 
@@ -102,6 +102,26 @@ impl BatchTransfer {
         }
         self.phase = Phase::Acknowledged;
         Ok(())
+    }
+
+    /// Reconstruct a release from the donor's wire acknowledgement. Use the
+    /// sender's pool index, never a donor identity supplied in the message.
+    pub fn acknowledge_removal(
+        &mut self,
+        id: u64,
+        donor: usize,
+        recipient: usize,
+        removed: &[String],
+    ) -> Result<(), TransferError> {
+        if removed != self.nodes {
+            self.phase = Phase::Failed;
+            return Err(TransferError::CollectionMismatch);
+        }
+        self.acknowledge(Release {
+            id,
+            donor,
+            recipient,
+        })
     }
 
     /// The recipient must independently collect exactly the selected node

@@ -171,6 +171,33 @@ impl WorkerPool {
         task_id: u64,
         path: impl Into<String>,
     ) -> Result<(), RuntimeError> {
+        let path = path.into();
+        self.reserve(index, Task::new(task_id), &path)?;
+        self.send(index, WorkerCommand::Run { task_id, path })
+    }
+
+    /// Collect without authorization to run. The coordinator compares both
+    /// full selections, even when the recipient will only keep a suffix.
+    pub fn prepare_batch(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        path: String,
+        take_from: Option<usize>,
+    ) -> Result<(), RuntimeError> {
+        self.reserve(index, Task::preparing(task_id), &path)?;
+        self.send(
+            index,
+            WorkerCommand::PrepareBatch {
+                task_id,
+                path,
+                take_from,
+            },
+        )
+    }
+
+    fn reserve(&mut self, index: usize, task: Task, path: &str) -> Result<(), RuntimeError> {
+        let task_id = task.id;
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
@@ -182,18 +209,70 @@ impl WorkerPool {
         if !matches!(worker.state, State::Idle) {
             return Err(error("worker is not idle"));
         }
-        let path = path.into();
         if path.is_empty() {
             return Err(error("empty task path"));
         }
         if !self.dispatched.insert(task_id) {
             return Err(error("task ID already dispatched"));
         }
-        worker.state = State::Running(Task::new(task_id));
+        worker.state = State::Running(task);
         worker.deadline = self
             .task_timeout
             .and_then(|timeout| Instant::now().checked_add(timeout));
-        if let Err(reason) = worker.process.send(WorkerCommand::Run { task_id, path }) {
+        Ok(())
+    }
+
+    pub fn release_batch(
+        &mut self,
+        donor: usize,
+        task_id: u64,
+        transfer_id: u64,
+        recipient: usize,
+        nodeids: Vec<String>,
+    ) -> Result<(), RuntimeError> {
+        self.batch_task(donor, task_id)?
+            .release()
+            .map_err(|reason| RuntimeError::new(Some(donor), Some(task_id), reason))?;
+        self.send(
+            donor,
+            WorkerCommand::ReleaseBatch {
+                task_id,
+                transfer_id,
+                recipient,
+                nodeids,
+            },
+        )
+    }
+
+    pub fn start_batch(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        nodeids: Vec<String>,
+    ) -> Result<(), RuntimeError> {
+        self.batch_task(index, task_id)?
+            .start(&nodeids)
+            .map_err(|reason| RuntimeError::new(Some(index), Some(task_id), reason))?;
+        self.send(index, WorkerCommand::StartBatch { task_id, nodeids })
+    }
+
+    fn batch_task(&mut self, index: usize, task_id: u64) -> Result<&mut Task, RuntimeError> {
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
+        }
+        match self.workers.get_mut(index).map(|w| &mut w.state) {
+            Some(State::Running(task)) if task.id == task_id => Ok(task),
+            _ => Err(RuntimeError::new(
+                Some(index),
+                Some(task_id),
+                "no matching batch task",
+            )),
+        }
+    }
+
+    fn send(&mut self, index: usize, command: WorkerCommand) -> Result<(), RuntimeError> {
+        let worker = &self.workers[index];
+        if let Err(reason) = worker.process.send(command) {
             let failure = worker.error(index, format!("could not dispatch: {reason}"));
             self.failure = Some(failure.clone());
             return Err(failure);
@@ -366,7 +445,13 @@ impl WorkerPool {
                             worker.shutdown_written = true;
                             Ok(())
                         }
-                        Message::Eof if matches!(worker.state, State::Idle) => {
+                        // A cancelled, paused worker consumes shutdown in
+                        // place of a start grant. It must never emit Done.
+                        Message::Eof
+                            if matches!(worker.state, State::Idle)
+                                || cancel
+                                    && matches!(&worker.state, State::Running(task) if task.paused()) =>
+                        {
                             worker.eof = true;
                             Ok(())
                         }
