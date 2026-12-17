@@ -16,6 +16,7 @@ from typing import Any, Literal, TextIO
 
 import pytest
 from _pytest.main import wrap_session
+from _pytest.pathlib import scandir
 from pytest import ExitCode
 
 from .preflight import _TRUSTED_MODULES, _is_link
@@ -119,13 +120,10 @@ def _valid_child(directory: pytest.Directory, child: Path, kind: _ChildKind) -> 
         # Check the actual spelling, including on case-insensitive filesystems.
         # Cache only names. Never reuse file collectors or file metadata.
         if _NAMES not in directory.stash:
-            # Keep pytest's entry error check, but don't sort for a set.
-            names = set()
-            with os.scandir(directory.path) as entries:
-                for entry in entries:
-                    entry.is_file()
-                    names.add(entry.name)
-            directory.stash[_NAMES] = names
+            # Preserve pytest's handling of unreadable or looping entries.
+            # A constant key keeps the listing in filesystem order in linear time.
+            entries = scandir(directory.path, sort_key=lambda _: 0)
+            directory.stash[_NAMES] = {entry.name for entry in entries}
         return child.name in directory.stash[_NAMES]
     except OSError:
         return False

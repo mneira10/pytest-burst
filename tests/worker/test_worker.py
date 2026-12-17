@@ -319,6 +319,38 @@ def test_directory_listing_cannot_supply_stale_collectors(tmp_path):
     ]
 
 
+def test_ignored_sibling_link_does_not_force_rescans(tmp_path):
+    try:
+        (tmp_path / "loop").symlink_to("loop")
+    except OSError as error:
+        pytest.skip(f"cannot create a self-referencing symlink: {error}")
+    write(
+        tmp_path / "conftest.py",
+        """
+        import os
+        from pathlib import Path
+
+        def pytest_sessionstart(session):
+            original = os.scandir
+
+            def scan(path):
+                if path == session.config.rootpath:
+                    with Path("scans").open("a") as stream:
+                        stream.write("x")
+                return original(path)
+
+            os.scandir = scan
+        """,
+    )
+    paths = ["test_a.py", "test_b.py", "test_c.py"]
+    for path in paths:
+        write(tmp_path / path, "def test_ok(): pass")
+    commands = [task(i, path) for i, path in enumerate(paths)]
+    events, _ = run_worker(tmp_path, [INIT, *commands, SHUTDOWN])
+    assert [e["exitstatus"] for e in events if e["type"] == "done"] == [0, 0, 0]
+    assert (tmp_path / "scans").read_text() == "x"
+
+
 def test_directory_entry_errors_still_reach_pytest(tmp_path):
     write(
         tmp_path / "conftest.py",
