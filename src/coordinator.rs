@@ -13,7 +13,7 @@ use burst_runtime::{worker_id, ControllerRequest, ControllerResponse, WorkerEven
 use burst_scheduler::Scheduler;
 use serde_json::json;
 
-use crate::{outcome, send, Result, INTERRUPTED};
+use crate::{history::History, outcome, send, Result, INTERRUPTED};
 
 const READ_AHEAD: usize = 64;
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
@@ -49,6 +49,7 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
     if request.workers == 0 || request.dist != "worksteal" || request.maxfail > 0 {
         return fallback(out, "these options require full pytest collection");
     }
+    let history = crate::history::prefetch();
     let mut files = match discover(config(&request)?) {
         Ok(files) => files,
         Err(reason) => return fallback(out, reason),
@@ -62,10 +63,10 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
         Some(Ok(first)) => first,
     };
 
-    let mut run = Run::new(request.workers)?;
-    run.admit(first)?;
     let stream = stream_files(files)?;
     let mut pool = WorkerPool::spawn(&request)?;
+    let mut run = Run::new(request.workers, history.ready())?;
+    run.admit(first)?;
     let result = run.drive(&mut pool, stream, out, batch::enabled(&request));
     if INTERRUPTED.load(Ordering::Relaxed) {
         run.scheduler.cancel();
@@ -78,7 +79,12 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
         Ok(stop) => {
             pool.shutdown(SHUTDOWN_TIMEOUT)?;
             match stop {
-                Stop::Complete => Ok(run.status),
+                Stop::Complete => {
+                    if let Some(history) = run.history {
+                        history.save();
+                    }
+                    Ok(run.status)
+                }
                 Stop::Fallback(reason) => fallback(out, reason),
             }
         }
@@ -123,6 +129,7 @@ enum Stop {
 
 struct Run {
     scheduler: Scheduler,
+    history: Option<History>,
     queued: HashMap<u64, Candidate>,
     next_id: u64,
     idle: VecDeque<usize>,
@@ -133,9 +140,10 @@ struct Run {
 }
 
 impl Run {
-    fn new(workers: usize) -> Result<Self> {
+    fn new(workers: usize, history: Option<History>) -> Result<Self> {
         Ok(Self {
             scheduler: Scheduler::new(workers)?,
+            history,
             queued: HashMap::new(),
             next_id: 0,
             idle: VecDeque::new(),
@@ -149,7 +157,11 @@ impl Run {
     fn admit(&mut self, candidate: Candidate) -> Result<()> {
         let id = self.next_id;
         self.next_id += 1;
-        self.scheduler.enqueue(id, None, None)?;
+        let estimate = self
+            .history
+            .as_mut()
+            .and_then(|history| history.estimate(id, &candidate));
+        self.scheduler.enqueue(id, estimate, None)?;
         self.queued.insert(id, candidate);
         Ok(())
     }
@@ -209,7 +221,11 @@ impl Run {
                     .running
                     .remove(task_id)
                     .ok_or("unexpected task completion")?;
-                self.scheduler.finish(worker, *task_id, started.elapsed())?;
+                let elapsed = started.elapsed();
+                self.scheduler.finish(worker, *task_id, elapsed)?;
+                if let Some(history) = &mut self.history {
+                    history.finish(*task_id, *exitstatus, elapsed);
+                }
                 self.idle.push_back(worker);
                 self.status = outcome::combine(self.status, *exitstatus)?;
             }

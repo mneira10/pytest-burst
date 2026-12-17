@@ -91,7 +91,7 @@ impl Identity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Stamp {
     identity: Identity,
-    content: u64,
+    pub(super) content: u64,
 }
 
 impl Stamp {

@@ -85,6 +85,8 @@ def test_same_file_once_with_balanced_fixture_lifetimes(tmp_path, runner, split)
     result = invoke(tmp_path, source, runner=runner, split=split)
     assert result.returncode == 0, result.stdout
     logs = records(tmp_path)
+    history = tmp_path / ".pytest_cache/d/pytest-burst/durations.json"
+    assert history.exists() == (not split)
     if split:
         assert "released 32 items" in result.stdout
         assert set(logs) == {"gw0", "gw1"}
@@ -114,6 +116,7 @@ def test_filtered_selection_and_junit(tmp_path):
     assert result.returncode == 1, result.stdout
     assert len(records(tmp_path)) == 2, result.stdout
     assert "assert 4 == 7" in result.stdout
+    assert not (tmp_path / ".pytest_cache/d/pytest-burst/durations.json").exists()
     (suite,) = ET.parse(tmp_path / "report.xml").getroot().findall("testsuite")
     assert [suite.get(k) for k in ("tests", "failures", "skipped", "errors")] == [
         "65",

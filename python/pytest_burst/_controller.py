@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -15,6 +16,41 @@ import pytest
 
 class ControllerError(Exception):
     """An unsafe or incomplete run. Never retry these tests locally."""
+
+
+def _history_env(config: pytest.Config, env: dict[str, str]) -> None:
+    """Let pytest own cache location, disabling and --cache-clear."""
+    env.pop("_PYTEST_BURST_HISTORY_DIR", None)
+    env.pop("_PYTEST_BURST_HISTORY_SCOPE", None)
+    cache = getattr(config, "cache", None)
+    if cache is None or env.get("PYTEST_BURST_HISTORY") == "0":
+        return
+    try:
+        # A shared cache_dir (or a link out of the project) is out of scope.
+        directory = cache._cachedir / "d" / "pytest-burst"
+        relative = directory.relative_to(config.rootpath)
+        if directory.resolve() != config.rootpath.resolve() / relative:
+            return
+        # Hash effective selection settings, independently of the launcher,
+        # invocation's target list, worker count and run ID.
+        selection = [
+            sys.version_info[:2],
+            pytest.__version__,
+            config.getoption("keyword", default=None),
+            config.getoption("markexpr", default=None),
+            config.getoption("deselect", default=None),
+            config.option.noconftest,
+            config.option.confcutdir,
+            config.getini("python_files"),
+            config.getini("python_classes"),
+            config.getini("python_functions"),
+        ]
+        scope = hashlib.sha256(json.dumps(selection).encode()).hexdigest()
+        env["_PYTEST_BURST_HISTORY_DIR"] = str(cache.mkdir("pytest-burst"))
+        env["_PYTEST_BURST_HISTORY_SCOPE"] = scope
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        # A read-only or unavailable cache must never prevent a run.
+        return
 
 
 def _worker_args(config: pytest.Config) -> list[str]:
@@ -203,6 +239,7 @@ def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | Non
     executable = os.environ.get("PYTEST_BURST_EXECUTABLE") or "burst"
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
+    _history_env(config, env)
     request = _request(config, workers, uid)
     try:
         with subprocess.Popen(
