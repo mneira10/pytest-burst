@@ -173,7 +173,8 @@ def test_streaming_keeps_measuring_and_honors_no_cover(tmp_path):
     assert "switching from --dist=worksteal" not in result.output
     assert all(event.worker for event in result.events)
     report = json.loads((tmp_path / "coverage.json").read_text())
-    assert report["files"]["app/__init__.py"]["missing_lines"] == [2]
+    initializer = os.path.join("app", "__init__.py")
+    assert report["files"][initializer]["missing_lines"] == [2]
     assert report["totals"]["missing_lines"] == 1
 
 
