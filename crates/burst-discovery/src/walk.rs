@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,17 +16,65 @@ pub fn discover(config: Config) -> Result<Discovery<'static>, DiscoveryError> {
     Discovery::new(config, None)
 }
 
+// Keep the entries in read_dir order. Indexing by the original position
+// makes equal filenames stable without moving large Windows DirEntry values.
+struct Entries {
+    items: Vec<Option<fs::DirEntry>>,
+    order: std::vec::IntoIter<(OsString, usize)>,
+    ready: usize,
+}
+
+impl Entries {
+    fn new(entries: Vec<fs::DirEntry>) -> Self {
+        let mut order = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let mut name = entry.file_name();
+                // No directory entry has an empty name. Give pytest's
+                // package initializer the smallest possible native key.
+                if name == "__init__.py" {
+                    name.clear();
+                }
+                (name, i)
+            })
+            .collect::<Vec<_>>();
+
+        // Sort a prefix for the first candidate, allowing for ignored
+        // siblings. The rest only needs sorting if the walk continues.
+        const PREFIX: usize = 16;
+        let ready = order.len().min(PREFIX);
+        if ready < order.len() {
+            order.select_nth_unstable(ready);
+        }
+        order[..ready].sort_unstable();
+        Self {
+            items: entries.into_iter().map(Some).collect(),
+            order: order.into_iter(),
+            ready,
+        }
+    }
+
+    fn next(&mut self) -> Option<fs::DirEntry> {
+        if self.ready == 0 {
+            self.order.as_mut_slice().sort_unstable();
+            self.ready = self.order.len();
+        }
+        let (_, index) = self.order.next()?;
+        self.ready -= 1;
+        self.items[index].take()
+    }
+}
+
 enum Pending {
     Directory(PathBuf),
     File(PathBuf, Vec<String>),
-    // Keep the sorted buffer per directory. A single Windows DirEntry is
-    // hundreds of bytes, much larger than an explicit file or directory.
-    Entries(std::vec::IntoIter<fs::DirEntry>),
+    Entries(Entries),
 }
 
-/// Depth-first scan. Only one directory at a time is listed and sorted. Each
-/// file is yielded before opening later subdirectories. The first error ends
-/// the scan; a partial scan never commits to the optional index.
+/// Depth-first scan. List one directory at a time, yielding each file before
+/// opening later subdirectories. The first error ends the scan. A partial scan
+/// never commits to the optional index.
 pub struct Discovery<'a> {
     cwd: Arc<Path>,
     patterns: Patterns,
@@ -74,16 +123,11 @@ impl<'a> Discovery<'a> {
         if !checked_metadata(path)?.is_dir() {
             return Err(DiscoveryError::unsupported(path, "replaced directory"));
         }
-        let mut entries = fs::read_dir(path)
+        let entries = fs::read_dir(path)
             .at(path)?
             .collect::<Result<Vec<_>, _>>()
             .at(path)?;
-        // pytest packages put __init__.py first.
-        entries.sort_by_cached_key(|e| {
-            let name = e.file_name();
-            (name != "__init__.py", name)
-        });
-        self.pending.push(Pending::Entries(entries.into_iter()));
+        self.pending.push(Pending::Entries(Entries::new(entries)));
         Ok(())
     }
 
@@ -100,7 +144,7 @@ impl<'a> Discovery<'a> {
                         continue;
                     };
                     // Resume these siblings after any child directory.
-                    if !entries.as_slice().is_empty() {
+                    if !entries.order.as_slice().is_empty() {
                         self.pending.push(Pending::Entries(entries));
                     }
                     let path = entry.path();

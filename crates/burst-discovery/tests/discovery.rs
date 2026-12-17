@@ -95,6 +95,65 @@ fn traversal_resumes_siblings_after_empty_and_nested_directories() {
 }
 
 #[test]
+fn wide_packages_keep_initializer_first_and_native_order_across_subdirectories() {
+    let suite = Suite::new(&[
+        "0.py",
+        "Z_upper.py",
+        "__init__.py",
+        "a/__init__.py",
+        "a/1.py",
+        "a/東京.py",
+        "z_last.py",
+    ]);
+    let mut expected = vec![
+        "__init__.py",
+        "0.py",
+        "Z_upper.py",
+        "a/__init__.py",
+        "a/1.py",
+        "a/東京.py",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    let mut siblings = Vec::new();
+    for i in (0..96).rev() {
+        let name = format!("file_{i}.py");
+        suite.write(&name, "");
+        siblings.push(name);
+    }
+    siblings.sort();
+    expected.extend(siblings);
+    expected.push("z_last.py".into());
+    let mut config = suite.config(&[]);
+    config.python_files = vec!["*.py".into()];
+    assert_eq!(suite.names(config), expected);
+}
+
+#[test]
+fn skipped_siblings_do_not_hide_a_late_doctest_error() {
+    let suite = Suite::new(&[
+        "test_data/other.txt",
+        "test_data/test.py.txt.bak",
+        "test_data/test_a.py",
+    ]);
+    for i in 0..64 {
+        suite.write(&format!("test_data/data_{i}.json"), "");
+    }
+    let problem = suite.write("test_data/test_b.txt", "");
+    let mut scan = discover(suite.config(&[])).unwrap();
+    assert_eq!(
+        scan.next().unwrap().unwrap().path,
+        suite.0.join("test_data/test_a.py")
+    );
+    assert!(matches!(
+        scan.next(),
+        Some(Err(DiscoveryError::Unsupported { path, reason: "possible doctest file" })) if path == problem
+    ));
+    assert!(scan.next().is_none());
+}
+
+#[test]
 fn nested_defaults_and_virtual_environment_markers() {
     let suite = Suite::new(&[
         "test_top.py",
@@ -244,6 +303,28 @@ fn uncertain_collection_is_never_silently_dropped() {
         Some(Err(DiscoveryError::Unsupported { .. }))
     ));
     assert!(scan.next().is_none());
+}
+
+#[test]
+fn fingerprints_include_the_partial_chunk_after_full_buffers() {
+    let suite = Suite::new(&[]);
+    let prefix = "x".repeat(32 * 1024);
+    let first = suite.write("test_a.py", &format!("{prefix}a"));
+    suite.write("test_b.py", &format!("{prefix}b"));
+    let files = discover(suite.config(&[]))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_ne!(
+        files[0].content_fingerprint(),
+        files[1].content_fingerprint()
+    );
+    files[0].validate().unwrap();
+    fs::write(first, format!("{prefix}b")).unwrap();
+    assert!(matches!(
+        files[0].validate(),
+        Err(DiscoveryError::Changed(_))
+    ));
 }
 
 #[test]

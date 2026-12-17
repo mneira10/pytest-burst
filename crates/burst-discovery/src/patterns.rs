@@ -30,11 +30,7 @@ impl Pattern {
     }
 
     fn matches(&self, path: &str) -> bool {
-        let value = if self.full_path {
-            path
-        } else {
-            path.rsplit(MAIN_SEPARATOR).next().unwrap()
-        };
+        let value = if self.full_path { path } else { basename(path) };
         wildcard(&self.text, value)
     }
 }
@@ -78,7 +74,7 @@ impl Patterns {
 
     pub(super) fn ignored(&self, path: &Path) -> Result<bool, DiscoveryError> {
         let name = normcase(utf8(path)?);
-        Ok(path.ends_with("__pycache__")
+        Ok(path.file_name().is_some_and(|s| s == "__pycache__")
             || self.ignore.iter().any(|s| s == &name)
             || self.ignore_glob.iter().any(|p| p.matches(&name)))
     }
@@ -106,12 +102,17 @@ impl Patterns {
 
     pub(super) fn python_file(&self, path: &Path) -> Result<bool, DiscoveryError> {
         let name = normcase(utf8(path)?);
-        if wildcard("test*.txt", name.rsplit(MAIN_SEPARATOR).next().unwrap()) {
+        // pytest's default doctest glob is test*.txt.
+        if name.ends_with(".txt") && basename(&name).starts_with("test") {
             return Err(DiscoveryError::unsupported(path, "possible doctest file"));
         }
         Ok(path.extension().is_some_and(|ext| ext == "py")
             && self.python_files.iter().any(|p| p.matches(&name)))
     }
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit(MAIN_SEPARATOR).next().unwrap()
 }
 
 fn normcase(text: &str) -> Cow<'_, str> {

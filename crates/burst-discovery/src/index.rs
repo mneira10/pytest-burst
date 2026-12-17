@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, Metadata};
 use std::hash::{DefaultHasher, Hasher};
-use std::io::Read;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -100,19 +100,23 @@ impl Stamp {
         // Check the open handle and the name again after reading to catch a
         // replacement or an edit racing discovery.
         let identity = Identity::new(path, checked_metadata(path)?)?;
-        let mut file = File::open(path).at(path)?;
+        let file = File::open(path).at(path)?;
+        // Hash the reader's chunks directly, avoiding a zeroed 16 KiB
+        // scratch buffer for every small module.
+        let mut reader = BufReader::with_capacity(16 * 1024, &file);
         let mut hash = DefaultHasher::new();
-        let mut buffer = [0; 16 * 1024];
         let mut bytes = 0;
         loop {
-            let count = match file.read(&mut buffer) {
+            let chunk = match reader.fill_buf() {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 result => result.at(path)?,
             };
-            if count == 0 {
+            if chunk.is_empty() {
                 break;
             }
-            hash.write(&buffer[..count]);
+            hash.write(chunk);
+            let count = chunk.len();
+            reader.consume(count);
             bytes += count as u64;
             if bytes > identity.len {
                 return Err(DiscoveryError::Changed(path.to_owned()));
