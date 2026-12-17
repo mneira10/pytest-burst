@@ -170,6 +170,28 @@ def test_collect_only_uses_pytest_without_running_items(tmp_path):
     assert (tmp_path / "collected").exists()
 
 
+def test_basetemp_outside_project_still_checks_other_targets_and_factory(tmp_path):
+    project = tmp_path / "suite"
+    write(project / "pytest.ini", "[pytest]\n")
+    write(project / "test_one.py", "def test_one(): pass")
+    write(tmp_path / "other/test_two.py", "def test_two(): pass")
+    option = "--basetemp=../other"
+    assert "--basetemp" in decide(project, option, "../other/test_two.py::test_two")
+    assert "--basetemp" in decide(project, option, "-p", "no:tmpdir")
+    assert (tmp_path / "other/test_two.py").is_file()
+
+
+def test_symlinked_basetemp_is_ambiguous(tmp_path):
+    project = tmp_path / "suite"
+    write(project / "test_one.py", "def test_one(): pass")
+    try:
+        (tmp_path / "alias").symlink_to(project, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"cannot create symlink: {error}")
+    assert "--basetemp" in decide(project, "--basetemp=../alias/output")
+    assert not (project / "output").exists()
+
+
 def test_nodeid_does_not_scan_sibling_directories(tmp_path):
     write(
         tmp_path / "suite/a/conftest.py",

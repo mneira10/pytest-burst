@@ -9,9 +9,11 @@ fn controller_request_requires_run_and_defaults_discovery_settings() {
     });
     let request: ControllerRequest = serde_json::from_value(input.clone()).unwrap();
     assert_eq!(request.maxfail, 0);
+    assert_eq!(request.basetemp, None);
     assert_eq!(request.ignore, None);
     assert_eq!(serde_json::to_value(&request).unwrap()["type"], "run");
     input["maxfail"] = json!(2);
+    input["basetemp"] = json!("/tmp/worker temp");
     input["ignore_glob"] = json!(["*_slow.py"]);
     let request: ControllerRequest = serde_json::from_value(input.clone()).unwrap();
     assert_eq!(request.maxfail, 2);

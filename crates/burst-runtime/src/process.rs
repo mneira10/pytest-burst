@@ -98,9 +98,12 @@ impl Process {
                     }
                 }
             })?;
-        process.send(WorkerCommand::Init {
-            args: request.args.clone(),
-        })?;
+        let mut args = request.args.clone();
+        if let Some(base) = &request.basetemp {
+            let directory = Path::new(base).join(format!("popen-{}", worker_id(index)));
+            args.push(format!("--basetemp={}", directory.display()));
+        }
+        process.send(WorkerCommand::Init { args })?;
         Ok(process)
     }
 
