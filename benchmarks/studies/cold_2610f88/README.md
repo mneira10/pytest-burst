@@ -57,7 +57,7 @@ The skew delay never runs in the focused case.
 
 ## Measurement and controls
 
-[run.py](run.py) runs the existing [harness](../../bench.py) one invocation
+[cold_study.py](cold_study.py) runs the existing [harness](../../bench.py) one invocation
 at a time. For each shape, selection and size it first validates a separate
 cold serial reference, then rotates the four commands by one place each
 round. The groups run in the fixed order in `CASES`. Every invocation gets
@@ -144,10 +144,10 @@ CARGO_BUILD_JOBS=2 uv build --wheel --python .venv/bin/python \
 uv pip install --no-deps build/wheel/*.whl
 uv pip check
 .venv/bin/python -m pytest -q benchmarks/test_bench.py "$study"
-taskset -c 12-15 .venv/bin/python "$study/run.py" build/wheel/*.whl build/cold
+taskset -c 12-15 .venv/bin/python "$study/cold_study.py" build/wheel/*.whl build/cold
 .venv/bin/python "$study/report.py" build/cold/raw.jsonl
 # After the first pass, with less competing work
-taskset -c 12-15 .venv/bin/python "$study/run.py" --repeat-small build/wheel/*.whl build/repeat
+taskset -c 12-15 .venv/bin/python "$study/cold_study.py" --repeat-small build/wheel/*.whl build/repeat
 .venv/bin/python "$study/report.py" --repeat-small build/repeat/raw.jsonl
 ```
 

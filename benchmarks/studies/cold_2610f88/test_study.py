@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from report import report
-from run import CASES, SMALL, bench
+from cold_study import CASES, SMALL, bench
 
 
 def test_native_requires_forwarded_reports(tmp_path):
