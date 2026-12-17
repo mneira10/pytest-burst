@@ -67,7 +67,11 @@ def fingerprint(folder):
     if not (package / "plugin.py").is_file() or not (package / "__init__.py").is_file():
         raise ValueError(f"missing Burst Python package in {folder}")
     digest = hashlib.sha256()
-    for path in [folder / BINARY, *sorted(package.rglob("*.py"))]:
+    # The whole folder is on PYTHONPATH. A top-level sitecustomize.py or
+    # an extension module could change what runs even if the package matches.
+    binary = folder / BINARY
+    others = (p for p in folder.rglob("*") if p != binary and p.is_file())
+    for path in [binary, *sorted(others)]:
         digest.update(path.relative_to(folder).as_posix().encode())
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()

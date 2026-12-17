@@ -162,6 +162,11 @@ def test_reusable_build_and_bad_run(tmp_path, monkeypatch):
         startup.run(options, tmp_path / "next")
     assert not (options.output / "results.json").exists()
 
+    extra = out / "build" / "sitecustomize.py"
+    extra.write_text("# also importable via PYTHONPATH")
+    with pytest.raises(ValueError, match="saved build no longer matches"):
+        startup.run(options, tmp_path / "extra")
+    extra.unlink()
     (out / "build" / "pytest_burst" / "plugin.py").write_text("# accidental edit")
     with pytest.raises(ValueError, match="saved build no longer matches"):
         startup.run(options, tmp_path / "edited")
