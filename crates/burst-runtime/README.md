@@ -71,6 +71,7 @@ is inherited for diagnostics.
 | --- | --- |
 | `{"type":"init","args":[]}` | One `ready` |
 | `{"type":"run","task_id":7,"path":"test_cart.py"}` | One `collected`, any `collect_report` events, item `report` events, then one `done`. Each carries the assigned `task_id`. |
+| `{"type":"run_adaptive","task_id":7,"path":"test_cart.py"}` | As for `run`, with optional `checkpoint` events between items. Each requires a reply. See [batch ownership and grants](batches.md). |
 | `{"type":"shutdown"}` | Clean EOF and process status zero after session teardown |
 
 `{"type":"error","message":"…"}` is fatal at any point, including shutdown.

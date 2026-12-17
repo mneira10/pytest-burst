@@ -68,6 +68,14 @@ pub enum WorkerCommand {
         task_id: u64,
         path: String,
     },
+    RunAdaptive {
+        task_id: u64,
+        path: String,
+    },
+    ContinueBatch {
+        task_id: u64,
+        completed: usize,
+    },
     PrepareBatch {
         task_id: u64,
         path: String,
@@ -122,6 +130,12 @@ pub enum WorkerEvent {
     Done {
         task_id: u64,
         exitstatus: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        can_receive: Option<bool>,
+    },
+    Checkpoint {
+        task_id: u64,
+        completed: usize,
     },
     Prepared {
         task_id: u64,
@@ -146,6 +160,7 @@ impl WorkerEvent {
             | Self::Collected { task_id, .. }
             | Self::Report { task_id, .. }
             | Self::CollectReport { task_id, .. }
+            | Self::Checkpoint { task_id, .. }
             | Self::Prepared { task_id, .. }
             | Self::Released { task_id, .. }
             | Self::Done { task_id, .. } => Some(*task_id),

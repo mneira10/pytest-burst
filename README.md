@@ -84,6 +84,9 @@ See the [raw timings and reproduction steps](benchmarks/studies/collection_767ee
 
 In the default `worksteal` mode, workers collect files as they arrive. Burst
 uses [past file durations](docs/history.md) to start expensive work early.
+Once all files have been assigned, an idle worker can help finish a slow
+file. Burst [estimates the savings](crates/burst-runtime/batches.md) from
+recent tests and the cost of collecting the file again.
 Set `PYTEST_BURST_HISTORY=0` for a cold run or `PYTEST_BURST_TRACE=1` to
 see assignments and steals.
 
@@ -108,7 +111,8 @@ burst -n 2 'test_cart.py::test_buy[red::1]' test_stock.py 'test_cart.py::test_bu
 
 For these selections, worksteal uses
 [full collection on each worker](docs/placement.md) before assigning whole
-files. A missing node stops the run before any test executes. With only one
+files. These files stay whole even when adaptive splitting is enabled.
+A missing node stops the run before any test executes. With only one
 file, use `--dist=loadscope` or `--dist=loadgroup` to let independent classes
 or groups run on different workers.
 
@@ -145,10 +149,10 @@ or generate parameters based on other files.
 - Session fixtures are local to each worker and can span files. Package
   fixtures can run again for each file, even on the same worker. Use
   `worker_id` (`gw0`, `gw1`, …) and the shared `testrun_uid` to isolate resources.
-- Work stealing moves queued files. For one expensive file with at least
-  64 independent items, opt in to [two-worker splitting](crates/burst-runtime/batches.md)
-  with `PYTEST_BURST_SPLIT=1`. Both workers import the file. Shared fixtures
-  can prevent splitting, and each transfer requires acknowledgement.
+- A split imports the file on two workers. Shared project fixtures veto
+  splitting. Set `PYTEST_BURST_SPLIT=0` to keep files whole if imports have
+  side effects or tests depend on module state. The explicit one-file
+  shortcut `PYTEST_BURST_SPLIT=1` still works for 64+ independent items.
 - Streaming worksteal rechecks files before dispatch. Burst matches reports
   to selected items. Stale files, worker crashes and missing or duplicate
   reports fail the run.
@@ -188,8 +192,8 @@ first setup and total runtime. Burst comparisons currently require cold runs.
 - [x] Record [cold benchmarks](benchmarks/studies/cold_2610f88/README.md)
   and [existing suite measurements](benchmarks/real_suite/README.md) for
   the initial implementation.
-- [ ] Choose splits automatically when the savings justify extra collection
-  and fixture setup.
+- [x] Choose splits automatically based on estimated savings, collection and
+  fixture costs. See the [local measurements](benchmarks/studies/adaptive/README.md).
 - [ ] Verify the [release candidate](docs/releasing.md) and publish a tagged release.
 
 ### Beyond v1

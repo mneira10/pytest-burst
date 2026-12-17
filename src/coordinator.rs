@@ -1,7 +1,7 @@
 mod batch;
 mod placement;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::io::Write;
 use std::sync::atomic::Ordering;
@@ -82,7 +82,12 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
     let mut pool = WorkerPool::spawn(&request)?;
     let mut run = Run::new(request.workers, history.ready())?;
     run.admit(first)?;
-    let result = run.drive(&mut pool, stream, out, batch::enabled(&request));
+    let result = run.drive(
+        &mut pool,
+        stream,
+        out,
+        batch::Mode::configured(request.workers),
+    );
     if INTERRUPTED.load(Ordering::Relaxed) {
         run.scheduler.cancel();
         if let Err(error) = pool.cancel(CANCEL_GRACE) {
@@ -142,13 +147,30 @@ enum Stop {
     Fallback(DiscoveryError),
 }
 
+struct Active {
+    owner: usize,
+    file: Candidate,
+    started: Instant,
+    progress: Progress,
+}
+
+enum Progress {
+    Whole,
+    Adaptive,
+    Sampling(batch::Sample),
+    Split { counted: bool, both_running: bool },
+}
+
 struct Run {
     scheduler: Scheduler,
     history: Option<History>,
     queued: HashMap<u64, Candidate>,
     next_id: u64,
     idle: VecDeque<usize>,
-    running: HashMap<u64, Instant>,
+    running: HashMap<u64, Active>,
+    // A recipient gets a unique pool task, but shares the file assignment.
+    peers: HashMap<u64, u64>,
+    unavailable: HashSet<usize>,
     dispatched: bool,
     status: i32,
     trace: bool,
@@ -163,6 +185,8 @@ impl Run {
             next_id: 0,
             idle: VecDeque::new(),
             running: HashMap::new(),
+            peers: HashMap::new(),
+            unavailable: HashSet::new(),
             dispatched: false,
             status: outcome::NO_TESTS,
             trace: env::var_os("PYTEST_BURST_TRACE").is_some_and(|value| value == "1"),
@@ -181,7 +205,12 @@ impl Run {
         Ok(())
     }
 
-    fn dispatch(&mut self, pool: &mut WorkerPool, split: bool, out: &mut impl Write) -> Result<()> {
+    fn dispatch(
+        &mut self,
+        pool: &mut WorkerPool,
+        mode: batch::Mode,
+        out: &mut impl Write,
+    ) -> Result<()> {
         while !self.queued.is_empty() && !INTERRUPTED.load(Ordering::Relaxed) {
             let Some(worker) = self.idle.pop_front() else {
                 break;
@@ -210,14 +239,28 @@ impl Run {
                     eprintln!("burst: {} took task {id}: {path}", worker_id(worker));
                 }
             }
-            self.running.insert(id, Instant::now());
+            let path = path.clone();
+            self.running.insert(
+                id,
+                Active {
+                    owner: worker,
+                    file,
+                    started: Instant::now(),
+                    progress: if mode == batch::Mode::Adaptive {
+                        Progress::Adaptive
+                    } else {
+                        Progress::Whole
+                    },
+                },
+            );
             // Even a partial write can start tests. Never request fallback
             // after the first dispatch, including when earlier files were empty.
             self.dispatched = true;
-            if split {
-                return self.dispatch_batch(pool, worker, id, &file, out);
+            match mode {
+                batch::Mode::Whole => pool.dispatch(worker, id, path)?,
+                batch::Mode::Adaptive => pool.dispatch_adaptive(worker, id, path)?,
+                batch::Mode::Eager => return self.dispatch_batch(pool, worker, id, path, out),
             }
-            pool.dispatch(worker, id, path.clone())?;
         }
         Ok(())
     }
@@ -228,24 +271,70 @@ impl Run {
                 self.idle.push_back(worker);
                 return Ok(());
             }
+            WorkerEvent::Collected { task_id, nodeids } => {
+                if let Some(id) = self.peers.get(task_id) {
+                    // An adaptive donor has already announced the entire file.
+                    // The pool still verifies the recipient's exact selection.
+                    if matches!(
+                        self.running[id].progress,
+                        Progress::Split { counted: true, .. }
+                    ) {
+                        return Ok(());
+                    }
+                } else if nodeids.len() >= 8 {
+                    let active = self.running.get_mut(task_id).ok_or("unknown collection")?;
+                    if matches!(active.progress, Progress::Adaptive) {
+                        active.progress = Progress::Sampling(batch::Sample::new(
+                            active.started.elapsed(),
+                            nodeids,
+                        ));
+                    }
+                }
+            }
+            WorkerEvent::Report { task_id, data, .. } => {
+                if let Some(Active {
+                    progress: Progress::Sampling(sample),
+                    ..
+                }) = self.running.get_mut(task_id)
+                {
+                    sample.observe(data);
+                }
+            }
             WorkerEvent::Done {
                 task_id,
                 exitstatus,
+                can_receive,
             } => {
-                let started = self
+                if *can_receive == Some(false) {
+                    self.unavailable.insert(worker);
+                }
+                let id = self.peers.remove(task_id).unwrap_or(*task_id);
+                let active = self
                     .running
-                    .remove(task_id)
+                    .get_mut(&id)
                     .ok_or("unexpected task completion")?;
-                let elapsed = started.elapsed();
-                self.scheduler.finish(worker, *task_id, elapsed)?;
-                if let Some(history) = &mut self.history {
-                    history.finish(*task_id, *exitstatus, elapsed);
+                if let Progress::Split {
+                    both_running: both @ true,
+                    ..
+                } = &mut active.progress
+                {
+                    *both = false;
+                } else {
+                    let elapsed = active.started.elapsed();
+                    self.scheduler.finish(active.owner, id, elapsed)?;
+                    if !matches!(active.progress, Progress::Split { .. }) {
+                        if let Some(history) = &mut self.history {
+                            history.finish(id, *exitstatus, elapsed);
+                        }
+                    }
+                    self.running.remove(&id);
                 }
                 self.idle.push_back(worker);
                 self.status = outcome::combine(self.status, *exitstatus)?;
             }
             WorkerEvent::Error { message } => return Err(message.clone().into()),
-            _ => {}
+            WorkerEvent::CollectReport { .. } => {}
+            _ => return Err("unexpected control event".into()),
         }
         send(
             out,
@@ -261,7 +350,7 @@ impl Run {
         pool: &mut WorkerPool,
         stream: FileStream,
         out: &mut impl Write,
-        split: bool,
+        mode: batch::Mode,
     ) -> Result<Stop> {
         let mut eof = false;
         loop {
@@ -285,7 +374,7 @@ impl Run {
                         Err(TryRecvError::Disconnected) => return Err("discovery aborted".into()),
                     }
                 }
-                self.dispatch(pool, split && eof && self.next_id == 1, out)?;
+                self.dispatch(pool, mode.for_dispatch(eof && self.next_id == 1), out)?;
                 if eof && self.scheduler.is_complete() {
                     return Ok(Stop::Complete);
                 }
@@ -298,7 +387,15 @@ impl Run {
                 Duration::from_millis(50)
             };
             if let Some((worker, event)) = pool.recv_timeout(timeout)? {
-                self.handle(worker, event, out)?;
+                if let WorkerEvent::Checkpoint { task_id, completed } = event {
+                    if eof && self.queued.is_empty() && !matches!(self.status, 2..=4) {
+                        self.checkpoint(pool, worker, task_id, completed, out)?;
+                    } else {
+                        pool.continue_batch(worker, task_id, completed)?;
+                    }
+                } else {
+                    self.handle(worker, event, out)?;
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 """End-to-end splits with the installed entry points and real pytest workers."""
 
+import json
 import subprocess
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -10,12 +11,12 @@ import pytest
 from .project import BURST, _command
 
 
-def invoke(root, source, *args, runner="native", split=True, fault=""):
+def invoke(root, source, *args, runner="native", split="1", fault=""):
     (root / "test_work.py").write_text(dedent(source), encoding="utf-8")
     command, env = _command(runner, ["-q", *args])
     env["PYTEST_BURST_TRACE"] = "1"
-    if split:
-        env["PYTEST_BURST_SPLIT"] = "1"
+    if split is not None:
+        env["PYTEST_BURST_SPLIT"] = split
     if fault:
         env["FAULT"] = fault
         (root / "conftest.py").write_text(FAULTS, encoding="utf-8")
@@ -70,7 +71,7 @@ def expected(indices):
 
 
 @pytest.mark.parametrize("runner", BURST)
-@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("split", [None, "1"])
 def test_same_file_once_with_balanced_fixture_lifetimes(tmp_path, runner, split):
     source = WORK
     if split:
@@ -353,3 +354,219 @@ def test_lost_or_ambiguous_results_never_replay(tmp_path, fault, diagnostic):
     assert len(entries) == len(set(entries))
     if fault == "crash":
         assert entries.count("call 33") == 1
+
+
+# Control the sampling clock and reported costs, not the order in which the
+# OS schedules workers. Keep real pytest collection, reports and handoffs.
+SAMPLES = """
+import itertools
+import os
+from pathlib import Path
+
+if os.environ.get("PYTEST_BURST_WORKER"):
+    import __main__
+    __main__.monotonic = itertools.count().__next__
+    send = __main__.Worker.send
+
+    def measure(self, kind, **fields):
+        if kind == "report":
+            report = fields["data"]
+            report["duration"] = 1.0 if report["when"] == "call" else 0.0
+        if kind == "released":
+            Path("removed").write_text(str(len(fields["nodeids"])))
+        if kind == "prepared":
+            assert Path("removed").is_file()
+        send(self, kind, **fields)
+        if kind == "done" and self.config.args[0].endswith("test_tiny.py"):
+            Path("idle").touch()
+
+    __main__.Worker.send = measure
+"""
+
+# Keep the second worker busy past the first opportunity to steal. On the
+# second checkpoint the donor must keep both the completed prefix and more
+# unstarted items. The test also exercises a selection smaller than 64.
+TINY = """
+    from pathlib import Path
+    import time
+
+    def test_tiny(worker_id):
+        Path("tiny").write_text(worker_id)
+        deadline = time.monotonic() + 10
+        while not Path("continue").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+"""
+
+TAIL = WORK.replace("range(65)", "range(32)") + """
+        if i == 4:
+            import time
+            Path("continue").touch()
+            deadline = time.monotonic() + 10
+            while not Path("idle").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+"""
+
+
+@pytest.mark.parametrize("runner", BURST)
+@pytest.mark.parametrize("failure", [None, 0, 31])
+def test_idle_after_first_checkpoint_takes_only_unstarted_tail(tmp_path, runner, failure):
+    (tmp_path / "conftest.py").write_text(SAMPLES)
+    (tmp_path / "test_tiny.py").write_text(dedent(TINY))
+    source = TAIL + f'        if i == {failure}: pytest.fail("failed item")\n'
+    result = invoke(tmp_path, source, "--junitxml=report.xml", runner=runner, split=None)
+    assert result.returncode == int(failure is not None), result.stdout
+    assert "falling back" not in result.stdout
+    assert result.stdout.count("released ") == 1, result.stdout
+    count = int((tmp_path / "removed").read_text())
+    assert 0 < count <= 12
+    logs = records(tmp_path)
+    peer = (tmp_path / "tiny").read_text()
+    assert logs.pop(peer) == expected(range(32 - count, 32))
+    assert list(logs.values()) == [expected(range(32 - count))]
+    (suite,) = ET.parse(tmp_path / "report.xml").getroot().findall("testsuite")
+    assert suite.get("failures") == str(int(failure is not None))
+    assert Counter(c.get("name") for c in suite.findall("testcase")) == Counter(
+        ["test_tiny", *(f"test_work[{i}]" for i in range(32))]
+    )
+    # Both halves share one scheduler assignment. Only the unsplit tiny
+    # file may contribute a duration, even if both halves succeeded.
+    history = tmp_path / ".pytest_cache/d/pytest-burst/durations.json"
+    assert len(json.loads(history.read_bytes())["entries"]) == 1
+
+
+@pytest.mark.parametrize("reason", ["disabled", "donor", "recipient", "cheap"])
+def test_adaptive_vetoes_keep_the_file_local(tmp_path, reason):
+    samples = SAMPLES
+    source = TAIL
+    tiny = TINY
+    shared = """
+    import pytest
+
+    @pytest.fixture(scope="module")
+    def store():
+        return object()
+    """
+    if reason == "donor":
+        source += shared
+    if reason == "recipient":
+        tiny += shared
+    if reason == "cheap":
+        samples = samples.replace('1.0 if report', '0.00001 if report')
+        source = "    import time\n    time.sleep(0.1)\n" + source
+    (tmp_path / "conftest.py").write_text(samples)
+    (tmp_path / "test_tiny.py").write_text(dedent(tiny))
+    source += """
+    with open("imports", "a") as out:
+        print(worker, file=out)
+    """
+    result = invoke(tmp_path, source, split="0" if reason == "disabled" else None)
+    assert result.returncode == 0, result.stdout
+    assert "released" not in result.stdout
+    assert list(records(tmp_path).values()) == [expected(range(32))]
+    assert len((tmp_path / "imports").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ('fields["completed"] += 1', "invalid batch checkpoint"),
+        ('fields["nodeids"].reverse()', "collected node IDs differ"),
+        ('os._exit(23)', "unexpected worker"),
+    ],
+)
+def test_adaptive_handoff_fault_never_replays_the_prefix(tmp_path, fault, diagnostic):
+    condition = (
+        'kind == "checkpoint" and fields["completed"] > 4'
+        if "completed" in fault
+        else 'kind == "released"'
+    )
+    samples = SAMPLES.replace(
+        '        if kind == "report":',
+        f'        if {condition}: {fault}\n        if kind == "report":',
+    )
+    (tmp_path / "conftest.py").write_text(samples)
+    (tmp_path / "test_tiny.py").write_text(dedent(TINY))
+    result = invoke(tmp_path, TAIL, split=None)
+    assert result.returncode == 3, result.stdout
+    assert diagnostic in result.stdout
+    assert "falling back" not in result.stdout
+    (prefix,) = records(tmp_path).values()
+    assert prefix == expected(range(len(prefix) // 3))
+    assert 4 <= len(prefix) // 3 < 32
+
+
+def test_unrelated_worker_can_reach_checkpoints_during_handoff(tmp_path):
+    # Force a third worker to need a continuation while the recipient is
+    # collecting. Waiting only on the recipient's pipe would deadlock.
+    wait = """
+    def wait_for(name):
+        import time
+        deadline = time.monotonic() + 10
+        while not Path(name).exists():
+            assert time.monotonic() < deadline, name
+            time.sleep(0.01)
+    """
+    samples = SAMPLES.replace(
+        '            assert Path("removed").is_file()',
+        '            wait_for("side_done")',
+    ).replace(
+        "        send(self, kind, **fields)",
+        """        send(self, kind, **fields)
+        if kind == "done" and self.config.args[0].endswith("test_side.py"):
+            Path("side_done").touch()""",
+    )
+    (tmp_path / "conftest.py").write_text(samples + dedent(wait))
+    side = """
+    from pathlib import Path
+    import pytest
+
+    @pytest.mark.parametrize("i", range(12))
+    def test_side(i):
+        Path("side_ready").touch()
+        wait_for("removed")
+    """
+    (tmp_path / "test_side.py").write_text(dedent(side + wait))
+    (tmp_path / "test_tiny.py").write_text(dedent(TINY))
+    source = TAIL + '        wait_for("side_ready")\n' + wait
+    result = invoke(tmp_path, source, "-n3", split=None)
+    assert result.returncode == 0, result.stdout
+    assert "45 passed" in result.stdout
+    assert result.stdout.count("released ") == 1
+    assert (tmp_path / "side_done").exists()
+    assert Counter(row for log in records(tmp_path).values() for row in log) == Counter(
+        expected(range(32))
+    )
+
+
+def test_single_file_split_preserves_previous_whole_duration(tmp_path):
+    # Both workers must have sent ready before the short synthetic run can
+    # finish. Do not assume which worker collects first.
+    samples = SAMPLES.replace(
+        "        send(self, kind, **fields)",
+        """        send(self, kind, **fields)
+        if kind == "ready":
+            Path(os.environ["PYTEST_XDIST_WORKER"] + ".ready").touch()""",
+    )
+    (tmp_path / "conftest.py").write_text(samples)
+    source = WORK + """
+        if i == 0:
+            import time
+            deadline = time.monotonic() + 10
+            while len(list(Path().glob("gw*.ready"))) < 2:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+    """
+    result = invoke(tmp_path, source, split="0")
+    assert result.returncode == 0, result.stdout
+    history = tmp_path / ".pytest_cache/d/pytest-burst/durations.json"
+    previous = history.read_bytes()
+    for path in [*tmp_path.glob("gw*.ready"), *tmp_path.glob("gw*.log")]:
+        path.unlink()
+
+    result = invoke(tmp_path, source, split=None)
+    assert result.returncode == 0, result.stdout
+    assert "released " in result.stdout
+    assert len(records(tmp_path)) == 2
+    assert history.read_bytes() == previous

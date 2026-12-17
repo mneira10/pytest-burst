@@ -176,6 +176,35 @@ impl WorkerPool {
         self.send(index, WorkerCommand::Run { task_id, path })
     }
 
+    /// Run immediately, permitting the worker to pause between items.
+    pub fn dispatch_adaptive(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        path: String,
+    ) -> Result<(), RuntimeError> {
+        self.reserve(index, Task::adaptive(task_id), Some(&path))?;
+        self.send(index, WorkerCommand::RunAdaptive { task_id, path })
+    }
+
+    pub fn checkpoint(&mut self, index: usize, task_id: u64) -> Result<&[String], RuntimeError> {
+        self.batch_task(index, task_id)?
+            .checkpoint()
+            .ok_or_else(|| RuntimeError::new(Some(index), Some(task_id), "missing checkpoint"))
+    }
+
+    pub fn continue_batch(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        completed: usize,
+    ) -> Result<(), RuntimeError> {
+        self.batch_task(index, task_id)?
+            .resume(completed)
+            .map_err(|reason| RuntimeError::new(Some(index), Some(task_id), reason))?;
+        self.send(index, WorkerCommand::ContinueBatch { task_id, completed })
+    }
+
     /// Collect without authorization to run. The coordinator compares both
     /// full selections, even when the recipient will only keep a suffix.
     pub fn prepare_batch(
@@ -274,7 +303,7 @@ impl WorkerPool {
         nodeids: Vec<String>,
     ) -> Result<(), RuntimeError> {
         self.batch_task(donor, task_id)?
-            .release()
+            .release(&nodeids)
             .map_err(|reason| RuntimeError::new(Some(donor), Some(task_id), reason))?;
         self.send(
             donor,
