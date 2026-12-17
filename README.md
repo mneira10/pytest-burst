@@ -95,18 +95,44 @@ agree before assigning whole units.
 - `--dist=loadscope` groups methods by class and free functions by module.
 - `--dist=loadgroup` keeps matching `xdist_group` marks together across files.
 
-Pytest resolves parameters and applies `-k` and `-m`. Burst supports common
-`python_files`, `norecursedirs`, `--ignore` and `--ignore-glob` settings.
+Pytest resolves parameters and applies `-k`, `-m` and `--deselect`. Burst
+supports common `python_files`, `norecursedirs`, `--ignore` and `--ignore-glob`
+settings.
+
+You can select several tests or distinct parameters in one file, including
+when other paths appear between them.
+
+```bash
+burst -n 2 'test_cart.py::test_buy[red::1]' test_stock.py 'test_cart.py::test_buy[blue]'
+```
+
+For these selections, worksteal uses
+[full collection on each worker](docs/placement.md) before assigning whole
+files. A missing node stops the run before any test executes. With only one
+file, use `--dist=loadscope` or `--dist=loadgroup` to let independent classes
+or groups run on different workers.
+
+Burst recognizes the installed pytest11 entry points for **pytest-mock**,
+**Faker** and **idle pytest-cov**. It checks the distribution, module and
+registered hooks. Explicit `-p pytest_mock`, `-p faker` and `-p pytest_cov`
+also reach workers with plugin autoload disabled. Active coverage and
+nondefault coverage options still use serial pytest.
 
 ### When Burst falls back
 
 In these common cases, Burst explains why it is switching to **serial pytest
 before assigning any tests**.
 
-- `--collect-only`, `-x`/`--maxfail`, `--last-failed`, `--dist=load` and `--dist=each`.
+- `--collect-only`, `--last-failed`, `--dist=load` and `--dist=each`.
+- `-x` or a positive `--maxfail`. Serial pytest can stop within a file without
+  other workers starting more tests. `--maxfail=0` disables the limit.
 - Unknown plugins, unloaded conftests and unsupported selection patterns.
-- Overlapping paths or multiple node IDs from the same file.
+- Repeated or overlapping selectors, such as a class and one of its methods,
+  a function and one of its parameters, a file and a node in it, overlapping
+  directories, or `--keep-duplicates`. Pytest versions differ on these cases.
 - Suite-wide hooks such as `pytest_collection_modifyitems` in worksteal mode.
+  For this hook in an already loaded conftest, try `--dist=loadfile` so
+  each worker sees the full selection.
 
 Use xdist for remote execution or custom schedulers.
 
@@ -123,9 +149,9 @@ or generate parameters based on other files.
   64 independent items, opt in to [two-worker splitting](crates/burst-runtime/batches.md)
   with `PYTEST_BURST_SPLIT=1`. Both workers import the file. Shared fixtures
   can prevent splitting, and each transfer requires acknowledgement.
-- Worksteal rechecks files before dispatch. Burst matches reports to selected
-  items. Stale files, worker crashes and missing or duplicate reports fail
-  the run.
+- Streaming worksteal rechecks files before dispatch. Burst matches reports
+  to selected items. Stale files, worker crashes and missing or duplicate
+  reports fail the run.
 - **Burst never retries dispatched work.** A late collection error stops new
   assignments and lets running files finish. Earlier tests may already have
   changed external state. Forced termination can prevent fixture teardown.

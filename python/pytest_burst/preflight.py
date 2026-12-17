@@ -12,6 +12,7 @@ import glob
 import os
 import stat
 from fnmatch import fnmatch
+from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
 
@@ -19,6 +20,8 @@ import pytest
 from _pytest.config import default_plugins
 from _pytest.main import pytest_ignore_collect
 from _pytest.python import path_matches_patterns
+
+from ._plugins import WORKER_PLUGINS, plugin_reason
 
 # Use the default plugins of the running pytest (e.g. subtests in pytest 9).
 # Registration names can be chosen by any plugin, so check the implementation.
@@ -76,8 +79,13 @@ def _plugin_reason(config: pytest.Config) -> str | None:
             for hook in manager.get_hookcallers(plugin) or ():
                 # Placement workers see the entire selection and agree on
                 # final node IDs and keys, including marks added by this hook.
-                if placement and hook.name == "pytest_collection_modifyitems":
-                    continue
+                if hook.name == "pytest_collection_modifyitems":
+                    if placement:
+                        continue
+                    return (
+                        f"{name} implements {hook.name} "
+                        "(use --dist=loadfile for full collection on workers)"
+                    )
                 if hook.name not in _PER_TEST_HOOKS:
                     return f"{name} implements {hook.name}"
             continue
@@ -89,6 +97,10 @@ def _plugin_reason(config: pytest.Config) -> str | None:
         else:
             module = type(plugin).__module__
         if module in _TRUSTED_MODULES:
+            continue
+        if isinstance(plugin, ModuleType) and name in WORKER_PLUGINS:
+            if reason := plugin_reason(config, name, plugin):
+                return reason
             continue
         # The benchmark harness loads its observer in both the controller
         # and workers. A changed hook set needs review before timing it.
@@ -279,22 +291,36 @@ def _directory_reason(
     return None
 
 
+def _selector_parts(selector: str) -> tuple[str, ...]:
+    # A class contains its methods and a function contains its parameters.
+    # Everything from the first '[' is opaque, even '::' or another '['.
+    base, bracket, parameter = selector.partition("[")
+    parts = tuple(base.split("::"))
+    return (*parts, bracket + parameter) if bracket else parts
+
+
 def _target_reason(config: pytest.Config) -> str | None:
     paths: set[Path] = set()
+    selectors: dict[Path, list[tuple[str, ...]]] = {}
     directories = []
     names: dict[str, Path | None] = {}
     for arg in config.args:  # Includes pytest's expansion of testpaths.
         arg.encode("utf-8")
-        filename, separator, _ = arg.partition("::")
+        filename, separator, selector = arg.partition("::")
         path = Path(os.path.abspath(config.invocation_params.dir / filename))
         if (
-            path in paths
+            (separator and not selector)
             or "[" in str(path)
             or "::" in str(path)
             or _unsupported_path(filename)
             or _unsupported_path(str(path))
         ):
             return f"ambiguous collection target {arg}"
+        if path in paths:
+            if not separator or path not in selectors:
+                return f"ambiguous collection target {arg}"
+            selectors[path].append(_selector_parts(selector))
+            continue
         if _is_link(path):
             return f"symlinked collection target {arg}"
         paths.add(path)
@@ -306,8 +332,16 @@ def _target_reason(config: pytest.Config) -> str | None:
             if path.name in names:
                 return f"possible import collision for {path.name}"
             names[path.name] = None
+        if separator:
+            selectors[path] = [_selector_parts(selector)]
 
     # pytest 8 and 9 handle duplicate and overlapping arguments differently.
+    for path, group in selectors.items():
+        if len(group) > 1:
+            group.sort()
+            for parent, child in pairwise(group):
+                if child[: len(parent)] == parent:
+                    return f"duplicate or overlapping node IDs for {path}"
     for path in paths:
         if any(parent in paths for parent in path.parents):
             return f"overlapping collection target {path}"

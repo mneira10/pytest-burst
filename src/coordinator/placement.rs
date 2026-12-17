@@ -44,6 +44,8 @@ fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Writ
     let mut manifest = None;
     let mut mismatch = None;
     let mut reports = HashSet::new();
+    let mut diagnostics = HashSet::new();
+    let mut usage_error = vec![false; request.workers];
     let mut selected = vec![false; request.workers];
     let mut finished = 0;
     let mut status = outcome::NO_TESTS;
@@ -59,7 +61,17 @@ fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Writ
                 // Collection tasks count down from the top of the ID space.
                 pool.collect_placement(worker, u64::MAX - worker as u64, request)?;
             }
-            WorkerEvent::Placement { items, .. } => {
+            WorkerEvent::Placement {
+                items,
+                usage_errors,
+                ..
+            } => {
+                usage_error[worker] = !usage_errors.is_empty();
+                for message in usage_errors {
+                    if diagnostics.insert(message.clone()) {
+                        send(out, ControllerResponse::UsageError { message })?;
+                    }
+                }
                 selected[worker] = !items.is_empty();
                 if items.iter().any(|(id, key)| {
                     id.is_empty() || (request.dist != "loadgroup" && key.is_none())
@@ -82,7 +94,8 @@ fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Writ
                 }
             }
             WorkerEvent::Done { exitstatus, .. } => {
-                if selected[worker] != (exitstatus == 0) {
+                if selected[worker] != (exitstatus == 0) || (usage_error[worker] && exitstatus != 4)
+                {
                     return Err("inconsistent placement collection status".into());
                 }
                 status = outcome::combine(status, exitstatus)?;

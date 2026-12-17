@@ -221,7 +221,10 @@ impl Selection {
             0 => !self.test_failed && !self.collection_failed,
             1 => self.test_failed || self.collection_failed,
             2 => self.collection_failed,
-            4 | 5 => self.nodeids.is_empty() && !self.collection_failed,
+            // A selector in a module that failed to import produces both a
+            // failed CollectReport and pytest's "found no collectors" error.
+            4 => self.nodeids.is_empty(),
+            5 => self.nodeids.is_empty() && !self.collection_failed,
             _ => false,
         };
         if !consistent {

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -37,11 +36,12 @@ def _collect(
     config = session.config
     config.args = config.option.file_or_dir = command["paths"]
     config.option.loadgroup = command["dist"] == "loadgroup"
+    usage_errors = []
     try:
         config.hook.pytest_collection(session=session)
     except pytest.UsageError as exc:
-        for message in exc.args:
-            print(f"ERROR: {message}", file=sys.stderr, flush=True)
+        # The coordinator forwards each diagnostic once across workers.
+        usage_errors = [str(message) for message in exc.args]
         status = ExitCode.USAGE_ERROR
     else:
         if session.shouldfail or session.shouldstop:
@@ -57,8 +57,15 @@ def _collect(
     if status == ExitCode.OK:
         items = [(item.nodeid, _key(item, command["dist"])) for item in session.items]
     task_id = command["task_id"]
-    worker.send("placement", task_id=task_id, items=items)
+    worker.send("placement", task_id=task_id, items=items, usage_errors=usage_errors)
+    reported = set()
     for data in worker.collect_reports:
+        # An intervening bare file can refresh pytest's directory report.
+        # Two selectors may then report the same failed collector twice.
+        key = data["nodeid"], data["outcome"]
+        if key in reported:
+            continue
+        reported.add(key)
         worker.send("collect_report", task_id=task_id, data=data)
     worker.send("done", task_id=task_id, exitstatus=status)
     return status

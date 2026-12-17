@@ -117,8 +117,8 @@ def test_late_teardown_failure_overrides_passing_reports(tmp_path):
     assert events[-2]["type"] == "error"
 
 
-def test_multiple_selectors_defer_to_pytest_before_starting_workers(tmp_path):
-    events = invoke(tmp_path, paths=["test_a.py::test_it", "test_a.py::test_other"])
+def test_duplicate_selectors_defer_to_pytest_before_starting_workers(tmp_path):
+    events = invoke(tmp_path, paths=["test_a.py::test_it", "./test_a.py::test_it"])
     assert [e["type"] for e in events] == ["fallback", "finished"]
     assert not (tmp_path / "executed").exists()
     assert not (tmp_path / "shutdown").exists()

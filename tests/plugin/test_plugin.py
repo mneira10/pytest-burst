@@ -24,7 +24,7 @@ def project(tmp_path):
     package = tmp_path / "pytest_burst"
     package.mkdir()
     (package / "__init__.py").touch()
-    for name in ("plugin.py", "_controller.py"):
+    for name in ("plugin.py", "_controller.py", "_plugins.py"):
         shutil.copyfile(SOURCE / name, package / name)
     (package / "preflight.py").write_text(
         "import os\n"
