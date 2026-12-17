@@ -82,8 +82,8 @@ def test_idle_shutdown_never_collects(tmp_path):
     assert not (tmp_path / "seen").exists()
 
 
-@pytest.mark.parametrize("placement", [False, True])
-def test_directory_work_scales_with_assignments(tmp_path, placement):
+@pytest.mark.parametrize("mode", ["worksteal", "placement", "mixed"])
+def test_directory_work_scales_with_assignments(tmp_path, mode):
     # Observe pytest's actual directory reports without registering a custom
     # collection hook (which must retain normal sibling enumeration).
     for size in (100, 1000):
@@ -125,14 +125,22 @@ def test_directory_work_scales_with_assignments(tmp_path, placement):
         )
         write(root / "test_sibling.py", "raise AssertionError('unassigned')")
         write(root / "pkg/__init__.py", "")
-        paths = [f"pkg/test_{i}.py" for i in range(size)]
+        paths = [f"pkg/test_{i}.py" for i in reversed(range(size))]
+        if mode == "mixed":
+            paths[::2] = [f"test_top_{i}.py" for i in range(size // 2)]
         for path in paths:
             write(root / path, "def test_item(): pass")
-        if placement:
+        if mode != "worksteal":
             # The manifest must follow argument order, even when it differs
             # from the filesystem order. No execution has been authorized.
-            paths.reverse()
-            events, _ = run_worker(root, [INIT, placement_task(paths), SHUTDOWN])
+            args = paths.copy()
+            if mode == "mixed":
+                # Repeat: root file, package file, root node, package node.
+                args = [
+                    path if i % 4 < 2 else f"{path}::test_item"
+                    for i, path in enumerate(paths)
+                ]
+            events, _ = run_worker(root, [INIT, placement_task(args), SHUTDOWN])
             assert events[1]["items"] == [[f"{p}::test_item", p] for p in paths]
             assert events[2] == {"type": "done", "task_id": 1, "exitstatus": 0}
         else:
@@ -144,9 +152,14 @@ def test_directory_work_scales_with_assignments(tmp_path, placement):
             statuses = [e["exitstatus"] for e in events if e["type"] == "done"]
             assert statuses == [0] * size
         counts = json.loads((root / "counts").read_text())
-        assert counts["Package"] == size
-        # Placement shares the root directory report across all arguments.
-        assert counts["Dir"] == (2 if placement else size)
+        if mode == "mixed":
+            # Each root report needs two files and one shared package.
+            assert counts["Dir"] == 3 * (size // 4)
+            assert counts["Package"] == size // 2
+        else:
+            assert counts["Package"] == size
+            # Placement shares the root directory report across all arguments.
+            assert counts["Dir"] == (2 if mode == "placement" else size)
         assert counts.get("scans", 0) <= 2  # At most once per directory.
 
 

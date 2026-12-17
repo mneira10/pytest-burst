@@ -10,7 +10,7 @@ import traceback
 from collections import deque
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
 import pytest
 from _pytest.main import wrap_session
@@ -25,69 +25,91 @@ _BUILTIN_COLLECT = {
 }
 _SESSION_COLLECT = pytest.Session.collect
 _NAMES = pytest.StashKey[set[str]]()
+_ChildKind = Literal["file", "directory"]
+_Children = dict[Path, _ChildKind]
 
 
-def _placement_files(session: pytest.Session) -> dict[Path, deque[Path]]:
-    """Group pytest's resolved whole-file arguments in collection order."""
+def _placement_reports(session: pytest.Session) -> dict[Path, deque[_Children]]:
+    """Plan the children needed by each of pytest's directory reports."""
     if type(session).collect is not _SESSION_COLLECT or "collect" in vars(session):
         return {}
     args = getattr(session, "_initial_parts", None)
     if not isinstance(args, list) or len(args) < 2:
         return {}
-    files: dict[Path, deque[Path]] = {}
+    # Only parents of explicit files need a plan. A directory selected
+    # for recursive collection must still enumerate its contents normally.
+    reports: dict[Path, deque[_Children]] = {}
+    files: set[Path] = set()
     for arg in args:
         path = getattr(arg, "path", None)
-        if (
-            not isinstance(path, Path)
-            or getattr(arg, "parts", True)
-            or path.suffix != ".py"
-            or not path.is_file()
+        if not isinstance(path, Path) or not isinstance(
+            getattr(arg, "parts", None), (list, tuple)
         ):
             return {}
-        files.setdefault(path.parent, deque()).append(path)
+        if path.suffix == ".py" and path.is_file():
+            files.add(path)
+            reports.setdefault(path.parent, deque())
+        elif not path.is_dir():
+            return {}
 
-    # Session.collect requests a fresh parent report for every explicit
-    # whole file. It reuses cached reports when descending into subdirectories,
-    # so those ancestors must still enumerate all their children.
-    for directory in tuple(files):
-        for parent in directory.parents:
-            files.pop(parent, None)
-    return files
+    if not files:
+        return {}
+
+    # Session.collect refreshes the parent report for a bare file. Node IDs
+    # and descents reuse the latest report, even across unrelated arguments.
+    # For example, a.py b.py::test_x sub/c.py d.py needs two reports here:
+    # [a.py, b.py, sub] and [d.py]. Pytest still matches in argument order.
+    for arg in args:
+        child = arg.path
+        for parent in arg.path.parents:
+            pending = reports.get(parent)
+            if pending is not None:
+                is_file = child in files
+                if not pending or (is_file and not arg.parts):
+                    pending.append({})
+                pending[-1][child] = "file" if is_file else "directory"
+            child = parent
+    return reports
 
 
-def _assigned_child(directory: pytest.Directory, target: Path) -> Path | None:
-    """Find the one child pytest's Session would keep for this argument."""
+def _assigned_child(directory: pytest.Directory, target: Path) -> _Children:
+    """Find the one child pytest's Session would keep for a streaming task."""
     if (
         target.suffix != ".py"
         or not directory.session.isinitpath(target)
         or directory.path not in target.parents
     ):
-        return None
+        return {}
     child = directory.path / target.relative_to(directory.path).parts[0]
+    return {child: "file" if child == target else "directory"}
+
+
+def _valid_child(directory: pytest.Directory, child: Path, kind: _ChildKind) -> bool:
     # Only initial paths and their parents bypass pytest_ignore_collect.
-    if not directory.session.isinitpath(child, with_parents=True):
-        return None
+    if not directory.session.isinitpath(child, with_parents=kind == "directory"):
+        return False
+    # Windows paths with different spellings can share one cached parent.
+    if os.name == "nt" and str(child.parent) != str(directory.path):
+        return False
     try:
         if _is_link(directory.path) or _is_link(child):
-            return None
+            return False
         info = child.stat()
-        if child == target:
+        if kind == "file":
             if not stat.S_ISREG(info.st_mode):
-                return None
+                return False
             # On Windows pytest also matches siblings by file identity.
             if os.name == "nt" and info.st_nlink != 1:
-                return None
+                return False
         elif not stat.S_ISDIR(info.st_mode):
-            return None
+            return False
         # Check the actual spelling, including on case-insensitive filesystems.
         # Cache only names. Never reuse file collectors or file metadata.
         if _NAMES not in directory.stash:
             directory.stash[_NAMES] = {e.name for e in scandir(directory.path)}
-        if child.name not in directory.stash[_NAMES]:
-            return None
+        return child.name in directory.stash[_NAMES]
     except OSError:
-        return None
-    return child
+        return False
 
 
 class _NextFile(pytest.Item):
@@ -107,7 +129,7 @@ class Worker:
         self.collect_reports: list[dict[str, Any]] = []
         self.directories: dict[Path, pytest.Directory] = {}
         self._assigned_file: Path | None = None
-        self._placement: dict[Path, deque[Path]] = {}
+        self._placement: dict[Path, deque[_Children]] = {}
         self.shutdown_status: int | None = None
         self.error: str | None = None
 
@@ -289,20 +311,22 @@ class Worker:
     def pytest_make_collect_report(self, collector: pytest.Collector):
         target = self._assigned_file
         if target is None and isinstance(collector, pytest.Session):
-            self._placement = _placement_files(collector)
+            self._placement = _placement_reports(collector)
             try:
                 return (yield)
             finally:
                 self._placement.clear()
-        if (
-            target is None
-            and isinstance(collector, pytest.Directory)
-            and (pending := self._placement.get(collector.path))
-        ):
-            target = pending.popleft()
+        if not isinstance(collector, pytest.Directory):
+            return (yield)
+        if target is not None:
+            children = _assigned_child(collector, target)
+        elif pending := self._placement.get(collector.path):
+            children = pending.popleft()
+        else:
+            return (yield)
         builtin = _BUILTIN_COLLECT.get(type(collector))
         if (
-            target is None
+            not children
             or builtin is None
             or type(collector).collect is not builtin
             or "collect" in vars(collector)
@@ -312,19 +336,21 @@ class Worker:
         def collect():
             # The runner loads this directory's conftest inside the report
             # hook, just before calling collect(). Check for new hooks here.
-            if self._custom_collection_hooks():
-                return builtin(collector)
-            child = _assigned_child(collector, target)
-            if child is None:
-                return builtin(collector)
-            if child == target:
-                return collector.ihook.pytest_collect_file(
-                    file_path=child, parent=collector
-                )
-            node = collector.ihook.pytest_collect_directory(
-                path=child, parent=collector
-            )
-            return () if node is None else (node,)
+            if self._custom_collection_hooks() or not all(
+                _valid_child(collector, child, kind) for child, kind in children.items()
+            ):
+                yield from builtin(collector)
+                return
+            hook = collector.ihook
+            for child, kind in children.items():
+                if kind == "file":
+                    yield from hook.pytest_collect_file(
+                        file_path=child, parent=collector
+                    )
+                else:
+                    node = hook.pytest_collect_directory(path=child, parent=collector)
+                    if node is not None:
+                        yield node
 
         # Keep the real Dir/Package, report wrappers and fixture registration.
         # Limit the override to this instance for this one collection.
