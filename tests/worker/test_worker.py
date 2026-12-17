@@ -82,6 +82,83 @@ def test_idle_shutdown_never_collects(tmp_path):
     assert not (tmp_path / "seen").exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX initial conftest search")
+def test_initial_conftest_search_does_not_stat_every_test_file(tmp_path):
+    write(tmp_path / "pytest.ini", "[pytest]\n")
+    write(
+        tmp_path / "observe.py",
+        """
+        from pathlib import Path
+
+        original = Path.is_dir
+        checked = []
+
+        def is_dir(path):
+            if path.name.startswith("test_") and path.suffix == ".py":
+                checked.append(path.name)
+            return original(path)
+
+        Path.is_dir = is_dir
+
+        def pytest_configure(config):
+            Path.is_dir = original
+            assert not checked
+            assert config.getini("testpaths") == []
+            assert config.args == [str(Path.cwd())]
+        """,
+    )
+    for i in range(20):
+        write(tmp_path / f"test_{i}.py", "def test_ok(): pass")
+    init = {"type": "init", "args": ["-p", "observe", "--ignore=test_1.py"]}
+    events, _ = run_worker(tmp_path, [init, task(0, "test_0.py"), SHUTDOWN])
+    assert events[1]["nodeids"] == ["test_0.py::test_ok"]
+
+
+@pytest.mark.parametrize(
+    ("directory", "testpaths"),
+    [(".", ""), ("test_plugins", ""), ("suite", "suite")],
+)
+def test_initial_conftests_load_before_ignores(tmp_path, directory, testpaths):
+    write(tmp_path / "pytest.ini", f"[pytest]\ntestpaths = {testpaths}\n")
+    write(
+        tmp_path / directory / "conftest.py",
+        """
+        from pathlib import Path
+
+        def pytest_configure(config):
+            Path("configured").write_text(",".join(config.getini("testpaths")))
+        """,
+    )
+    init = {"type": "init", "args": [f"--ignore={directory}"]}
+    run_worker(tmp_path, [init, SHUTDOWN])
+    assert (tmp_path / "configured").read_text() == testpaths
+
+
+def test_initial_hook_can_supply_testpaths(tmp_path):
+    write(tmp_path / "pytest.ini", "[pytest]\n")
+    write(
+        tmp_path / "configure.py",
+        """
+        def pytest_load_initial_conftests(early_config):
+            assert early_config.getini("testpaths") == []
+            early_config.addinivalue_line("testpaths", "specs")
+        """,
+    )
+    write(
+        tmp_path / "specs/conftest.py",
+        """
+        from pathlib import Path
+
+        def pytest_configure(config):
+            assert config.getini("testpaths") == ["specs"]
+            Path("configured").touch()
+        """,
+    )
+    init = {"type": "init", "args": ["-p", "configure"]}
+    run_worker(tmp_path, [init, SHUTDOWN])
+    assert (tmp_path / "configured").exists()
+
+
 @pytest.mark.parametrize("mode", ["worksteal", "placement", "mixed"])
 def test_directory_work_scales_with_assignments(tmp_path, mode):
     # Observe pytest's actual directory reports without registering a custom

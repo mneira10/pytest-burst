@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import stat
@@ -27,6 +28,17 @@ _SESSION_COLLECT = pytest.Session.collect
 _NAMES = pytest.StashKey[set[str]]()
 _ChildKind = Literal["file", "directory"]
 _Children = dict[Path, _ChildKind]
+
+
+def _flat_anchor(root: Path, ini: Path) -> bool:
+    try:
+        # Older pytest imports the root conftest before looking for subdirs.
+        if not ini.is_file() or (root / "conftest.py").is_file():
+            return False
+        with os.scandir(root) as entries:
+            return not any(e.name.startswith("test") and e.is_dir() for e in entries)
+    except OSError:
+        return False
 
 
 def _placement_reports(session: pytest.Session) -> dict[Path, deque[_Children]]:
@@ -198,6 +210,43 @@ class Worker:
             and find_spec("pytest_burst.plugin") is not None
         ):
             pm.import_plugin("pytest_burst.plugin")
+
+    @pytest.hookimpl(
+        wrapper=True, trylast=True, specname="pytest_load_initial_conftests"
+    )
+    def pytest_initial_anchor(self, early_config: pytest.Config):
+        # Pytest looks for test* subdirectories before the first assignment.
+        # A file in the same directory anchors the same conftests when there
+        # are no such subdirectories, without glob + stat for every module.
+        ini = early_config.inipath
+        root = early_config.invocation_params.dir
+        options = early_config.known_args_namespace
+        if (
+            os.name != "posix"
+            or ini is None
+            or ini.parent != root
+            or early_config.rootpath != root
+            or "::" in str(ini)
+            or glob.has_magic(str(ini))
+            or options.confcutdir != str(root)
+            or options.file_or_dir
+            or options.pyargs
+            or self._custom_hooks(
+                early_config.hook.pytest_load_initial_conftests,
+                early_config.hook.pytest_plugin_registered,
+            )
+        ):
+            return (yield)
+        paths = early_config.getini("testpaths")
+        if paths or not _flat_anchor(root, ini):
+            return (yield)
+        # Limit the default to this hook. Leave arguments and configured
+        # testpaths untouched for final parsing and all subsequent hooks.
+        paths.append(str(ini))
+        try:
+            return (yield)
+        finally:
+            paths.pop()
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_cmdline_main(self, config: pytest.Config) -> int:
@@ -384,17 +433,20 @@ class Worker:
         # Even a hook returning None may observe siblings. Inspect pluggy's
         # effective hooks, including wrappers and specname aliases.
         hooks = self.config.pluginmanager.hook
+        return self._custom_hooks(
+            hooks.pytest_collection,
+            hooks.pytest_make_collect_report,
+            hooks.pytest_ignore_collect,
+            hooks.pytest_collect_directory,
+            hooks.pytest_collect_file,
+            hooks.pytest_pycollect_makemodule,
+        )
+
+    def _custom_hooks(self, *hooks) -> bool:
         return any(
             impl.plugin is not self
             and getattr(impl.function, "__module__", None) not in _TRUSTED_MODULES
-            for hook in (
-                hooks.pytest_collection,
-                hooks.pytest_make_collect_report,
-                hooks.pytest_ignore_collect,
-                hooks.pytest_collect_directory,
-                hooks.pytest_collect_file,
-                hooks.pytest_pycollect_makemodule,
-            )
+            for hook in hooks
             for impl in hook.get_hookimpls()
         )
 
