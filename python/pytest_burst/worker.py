@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import traceback
 from importlib.util import find_spec
@@ -12,7 +13,51 @@ from typing import Any, TextIO
 
 import pytest
 from _pytest.main import wrap_session
+from _pytest.pathlib import scandir
 from pytest import ExitCode
+
+from .preflight import _TRUSTED_MODULES, _is_link
+
+_BUILTIN_COLLECT = {
+    pytest.Dir: pytest.Dir.collect,
+    pytest.Package: pytest.Package.collect,
+}
+_NAMES = pytest.StashKey[set[str]]()
+
+
+def _assigned_child(directory: pytest.Directory, target: Path) -> Path | None:
+    """Find the one child pytest's Session would keep for this argument."""
+    if (
+        target.suffix != ".py"
+        or not directory.session.isinitpath(target)
+        or directory.path not in target.parents
+    ):
+        return None
+    child = directory.path / target.relative_to(directory.path).parts[0]
+    # Only initial paths and their parents bypass pytest_ignore_collect.
+    if not directory.session.isinitpath(child, with_parents=True):
+        return None
+    try:
+        if _is_link(directory.path) or _is_link(child):
+            return None
+        info = child.stat()
+        if child == target:
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            # On Windows pytest also matches siblings by file identity.
+            if os.name == "nt" and info.st_nlink != 1:
+                return None
+        elif not stat.S_ISDIR(info.st_mode):
+            return None
+        # Check the actual spelling, including on case-insensitive filesystems.
+        # Cache only names. Never reuse file collectors or file metadata.
+        if _NAMES not in directory.stash:
+            directory.stash[_NAMES] = {e.name for e in scandir(directory.path)}
+        if child.name not in directory.stash[_NAMES]:
+            return None
+    except OSError:
+        return None
+    return child
 
 
 class _NextFile(pytest.Item):
@@ -31,6 +76,7 @@ class Worker:
         self.item_index: int
         self.collect_reports: list[dict[str, Any]] = []
         self.directories: dict[Path, pytest.Directory] = {}
+        self._assigned_file: Path | None = None
         self.shutdown_status: int | None = None
         self.error: str | None = None
 
@@ -158,6 +204,8 @@ class Worker:
         session.testscollected = 0
         session.items = []
         status = ExitCode.OK
+        filename = config.invocation_params.dir / path.partition("::")[0]
+        self._assigned_file = Path(os.path.abspath(filename))
         try:
             config.hook.pytest_collection(session=session)
         except pytest.UsageError as exc:
@@ -170,6 +218,8 @@ class Worker:
                 and not config.option.continue_on_collection_errors
             ):
                 status = ExitCode.INTERRUPTED
+        finally:
+            self._assigned_file = None
 
         selected = session.items if status == ExitCode.OK else []
         if command["type"] == "prepare_batch":
@@ -203,6 +253,61 @@ class Worker:
         if directory is not None:
             return self.directories.setdefault(path, directory)
         return None
+
+    @pytest.hookimpl(wrapper=True, trylast=True)
+    def pytest_make_collect_report(self, collector: pytest.Collector):
+        target = self._assigned_file
+        builtin = _BUILTIN_COLLECT.get(type(collector))
+        if (
+            target is None
+            or builtin is None
+            or type(collector).collect is not builtin
+            or "collect" in vars(collector)
+        ):
+            return (yield)
+
+        def collect():
+            # The runner loads this directory's conftest inside the report
+            # hook, just before calling collect(). Check for new hooks here.
+            if self._custom_collection_hooks():
+                return builtin(collector)
+            child = _assigned_child(collector, target)
+            if child is None:
+                return builtin(collector)
+            if child == target:
+                return collector.ihook.pytest_collect_file(
+                    file_path=child, parent=collector
+                )
+            node = collector.ihook.pytest_collect_directory(
+                path=child, parent=collector
+            )
+            return () if node is None else (node,)
+
+        # Keep the real Dir/Package, report wrappers and fixture registration.
+        # Limit the override to this instance for this one collection.
+        collector.collect = collect
+        try:
+            return (yield)
+        finally:
+            del collector.collect
+
+    def _custom_collection_hooks(self) -> bool:
+        # Even a hook returning None may observe siblings. Inspect pluggy's
+        # effective hooks, including wrappers and specname aliases.
+        hooks = self.config.pluginmanager.hook
+        return any(
+            impl.plugin is not self
+            and getattr(impl.function, "__module__", None) not in _TRUSTED_MODULES
+            for hook in (
+                hooks.pytest_collection,
+                hooks.pytest_make_collect_report,
+                hooks.pytest_ignore_collect,
+                hooks.pytest_collect_directory,
+                hooks.pytest_collect_file,
+                hooks.pytest_pycollect_makemodule,
+            )
+            for impl in hook.get_hookimpls()
+        )
 
     @pytest.hookimpl(wrapper=True)
     def pytest_collection_finish(self, session: pytest.Session):

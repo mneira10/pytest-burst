@@ -88,6 +88,50 @@ def test_session_fixture_survives_file_boundaries(tmp_path, runner):
 
 
 @pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_package_parent_and_conftest_teardown(tmp_path, runner):
+    files = {
+        "pytest.ini": "[pytest]\ntestpaths = suite/pkg\n",
+        "suite/pkg/__init__.py": "value = 42",
+        "suite/pkg/conftest.py": """
+            import pytest
+            from probe import record
+
+            @pytest.fixture(scope="package")
+            def resource(request):
+                assert type(request.node) is pytest.Package
+                assert type(request.node.parent) is pytest.Dir
+                record(request, "open")
+                yield request.node
+                record(request, "close")
+        """,
+    }
+    expected = []
+    for i in range(3):
+        path = f"suite/pkg/test_{i}.py"
+        files[path] = """
+            from . import value
+            from probe import record
+
+            def test_package(request, resource):
+                record(request)
+                assert request.node.parent.parent is resource
+                assert value == 42
+        """
+        expected.append(f"{path}::test_package")
+    result = run(tmp_path, runner, files)
+    result.check(0, expected)
+    if runner in BURST:
+        assert all(event.worker for event in result.events)
+    # Worksteal tears down package scope at each file boundary.
+    for pid in {event.pid for event in result.events}:
+        phases = [e.phase for e in result.events if e.pid == pid]
+        if runner == "serial":
+            assert phases == ["open", "call", "call", "call", "close"]
+        else:
+            assert phases == ["open", "call", "close"] * phases.count("call")
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
 def test_fail_fast_runs_finalizer(tmp_path, runner):
     files = {
         "test_stop.py": """

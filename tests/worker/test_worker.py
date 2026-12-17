@@ -73,6 +73,121 @@ def test_idle_shutdown_never_collects(tmp_path):
     assert not (tmp_path / "seen").exists()
 
 
+def test_directory_work_scales_with_assignments(tmp_path):
+    # Observe pytest's actual directory reports without registering a custom
+    # collection hook (which must retain normal sibling enumeration).
+    for size in (100, 1000):
+        root = tmp_path / str(size)
+        write(root / "pytest.ini", "[pytest]\n")
+        write(
+            root / "conftest.py",
+            """
+            import atexit
+            import json
+            import sys
+            from collections import Counter
+            from pathlib import Path
+            import pytest
+            from _pytest import main
+
+            counts = Counter()
+            scanning = None
+            original = main.collect_one_node
+
+            def count(collector):
+                global scanning
+                if not isinstance(collector, pytest.Directory):
+                    return original(collector)
+                scanning = str(collector.path)
+                report = original(collector)
+                scanning = None
+                counts[type(collector).__name__] += len(report.result)
+                return report
+
+            def audit(event, args):
+                if scanning and event in ("os.scandir", "os.listdir") and args[0] == scanning:
+                    counts["scans"] += 1
+
+            main.collect_one_node = count
+            sys.addaudithook(audit)
+            atexit.register(lambda: Path("counts").write_text(json.dumps(counts)))
+            """,
+        )
+        write(root / "test_sibling.py", "raise AssertionError('unassigned')")
+        write(root / "pkg/__init__.py", "")
+        paths = [f"pkg/test_{i}.py" for i in range(size)]
+        for path in paths:
+            write(root / path, "def test_item(): pass")
+        commands = [task(i, path) for i, path in enumerate(paths)]
+        events, _ = run_worker(root, [INIT, *commands, SHUTDOWN])
+        assert [e["nodeids"] for e in events if e["type"] == "collected"] == [
+            [f"{path}::test_item"] for path in paths
+        ]
+        assert [e["exitstatus"] for e in events if e["type"] == "done"] == [0] * size
+        counts = json.loads((root / "counts").read_text())
+        assert counts["Dir"] == counts["Package"] == size
+        assert counts.get("scans", 0) <= 2  # At most once per directory.
+
+
+def test_late_conftest_hooks_still_see_siblings(tmp_path):
+    # This conftest loads inside pytest_make_collect_report, after the worker
+    # has already collected the parent directory.
+    write(
+        tmp_path / "suite/conftest.py",
+        """
+        def pytest_ignore_collect(collection_path):
+            return collection_path.name == "test_ignored.py"
+
+        def pytest_collect_file(file_path):
+            if file_path.suffix == ".py":
+                with open("seen", "a") as log:
+                    print(file_path.name, file=log)
+        """,
+    )
+    for name in ("a", "b", "ignored"):
+        write(tmp_path / f"suite/test_{name}.py", "def test_ok(): pass")
+    events, _ = run_worker(
+        tmp_path,
+        [INIT, task(1, "suite/test_a.py"), task(2, "suite/test_b.py"), SHUTDOWN],
+    )
+    assert [e["exitstatus"] for e in events if e["type"] == "done"] == [0, 0]
+    assert (tmp_path / "seen").read_text().splitlines() == [
+        "conftest.py",
+        "test_a.py",
+        "test_b.py",
+    ] * 2
+
+
+def test_directory_listing_cannot_supply_stale_collectors(tmp_path):
+    write(
+        tmp_path / "test_first.py",
+        """
+        from pathlib import Path
+
+        def test_rename():
+            Path("test_old.py").rename("test_new.py")
+        """,
+    )
+    write(tmp_path / "test_old.py", "def test_moved(): pass")
+    events, stderr = run_worker(
+        tmp_path,
+        [
+            INIT,
+            task(0, "test_first.py"),
+            task(1, "test_old.py"),
+            task(2, "test_new.py"),
+            SHUTDOWN,
+        ],
+    )
+    assert [e["exitstatus"] for e in events if e["type"] == "done"] == [0, 4, 0]
+    assert "test_old.py" in stderr
+    assert [e["nodeids"] for e in events if e["type"] == "collected"] == [
+        ["test_first.py::test_rename"],
+        [],
+        ["test_new.py::test_moved"],
+    ]
+
+
 def test_live_assignments_share_session_until_shutdown(tmp_path):
     write(
         tmp_path / "conftest.py",
