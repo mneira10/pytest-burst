@@ -163,7 +163,19 @@ def summarize(rows, options):
     return result
 
 
-def report(summary):
+def paired_change(summary):
+    """Compare adjacent trials within the same round to limit clock drift."""
+    baseline = summary["baseline"]["rounds_ns"]
+    candidate = summary["candidate"]["rounds_ns"]
+    deltas = [b - a for a, b in zip(baseline, candidate, strict=True)]
+    return {
+        "median_delta_ns": statistics.median(deltas),
+        "faster_rounds": sum(d < 0 for d in deltas),
+        "rounds": len(deltas),
+    }
+
+
+def report(summary, paired):
     columns = {
         "controller": "controller_session_ns",
         "workers": "mean_startup_ns",
@@ -182,9 +194,13 @@ def report(summary):
             f"{name} score {result['score_ns'] / 1e6:.2f} ms "
             f"(MAD {result['mad_ns'] / 1e6:.2f} ms, lower is better)"
         )
-    if "baseline" in summary:
+    if paired:
         delta = summary["candidate"]["score_ns"] / summary["baseline"]["score_ns"] - 1
-        print(f"Candidate vs baseline {delta:+.2%}")
+        print(
+            f"Candidate vs baseline {delta:+.2%} by score, "
+            f"{paired['median_delta_ns'] / 1e6:+.2f} ms median paired change, "
+            f"faster in {paired['faster_rounds']}/{paired['rounds']} rounds"
+        )
 
 
 def run(options, work):
@@ -207,15 +223,16 @@ def run(options, work):
     }
     rows = list(rounds(builds, options))
     summary = summarize(rows, options)
+    paired = paired_change(summary) if options.against else None
     if options.output:
         shutil.copytree(
             builds["candidate"], options.output / "build", ignore=NO_BYTECODE
         )
         bench.write_json(
             options.output / "results.json",
-            dict(metadata, samples=rows, summary=summary),
+            dict(metadata, samples=rows, summary=summary, paired=paired),
         )
-    report(summary)
+    report(summary, paired)
 
 
 def main():

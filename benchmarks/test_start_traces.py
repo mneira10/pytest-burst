@@ -69,8 +69,10 @@ def test_idle_worker_only_allowed_by_default(traces):
 def test_legacy_worker_can_run_multiple_sessions_by_default(tmp_path):
     (tmp_path / "main").write_text("session\tmain\t0\n" + reports("a") + reports("b"))
     (tmp_path / "one").write_text(
-        "session\tgw0\t1\nfirst\t30\ta\n" + executed("a")
-        + "session\tgw0\t1\nfirst\t60\tb\n" + executed("b")
+        "session\tgw0\t1\nfirst\t30\ta\n"
+        + executed("a")
+        + "session\tgw0\t1\nfirst\t60\tb\n"
+        + executed("b")
     )
     args = (tmp_path, {"a", "b"}, "burst", 1, 0, 10, 90)
     assert validate(*args) == {

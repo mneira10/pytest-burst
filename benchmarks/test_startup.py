@@ -56,6 +56,18 @@ def test_paired_rounds_and_weighted_median(monkeypatch):
     assert result["baseline"]["mad_ns"] == 0
 
 
+def test_paired_changes_compare_the_same_round_and_do_not_count_ties():
+    summary = {
+        "baseline": {"rounds_ns": [200, 500, 100, 700]},
+        "candidate": {"rounds_ns": [210, 400, 100, 550]},
+    }
+    assert startup.paired_change(summary) == {
+        "median_delta_ns": -50,
+        "faster_rounds": 2,
+        "rounds": 4,
+    }
+
+
 def test_reusable_build_and_bad_run(tmp_path, monkeypatch):
     # No toolchain or wheel required for the harness tests.
     def fake_build(folder):

@@ -58,9 +58,11 @@ weight. This charges for every waiting worker and gives extra weight to the
 last worker to start. Take the weighted mean across shapes within a round,
 renormalizing the weights when using `--suites`. File discovery gets 80% of
 the default weight. Report the median round score and its median absolute
-deviation (MAD). A negative comparison means the candidate started faster.
-Single rounds are useful for screening only. Confirm small differences with
-more paired rounds, including the large workloads.
+deviation (MAD). With `--against`, the percentage compares the two median
+scores. The paired change is the median of the candidate score minus the
+baseline score within each round. Negative values mean faster starts. Check
+how many rounds improved and run more pairs if the measures disagree or
+changes are small. Single rounds are useful for screening only.
 
 The table shows medians in milliseconds. `controller` is launch to controller
 session start. `workers` averages the time from that point to each worker
