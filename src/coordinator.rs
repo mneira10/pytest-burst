@@ -1,3 +1,5 @@
+mod batch;
+
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::io::Write;
@@ -64,7 +66,7 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
     run.admit(first)?;
     let stream = stream_files(files)?;
     let mut pool = WorkerPool::spawn(&request)?;
-    let result = run.drive(&mut pool, stream, out);
+    let result = run.drive(&mut pool, stream, out, batch::enabled(&request));
     if INTERRUPTED.load(Ordering::Relaxed) {
         run.scheduler.cancel();
         if let Err(error) = pool.cancel(CANCEL_GRACE) {
@@ -152,7 +154,7 @@ impl Run {
         Ok(())
     }
 
-    fn dispatch(&mut self, pool: &mut WorkerPool) -> Result<()> {
+    fn dispatch(&mut self, pool: &mut WorkerPool, split: bool, out: &mut impl Write) -> Result<()> {
         while !self.queued.is_empty() && !INTERRUPTED.load(Ordering::Relaxed) {
             let Some(worker) = self.idle.pop_front() else {
                 break;
@@ -185,6 +187,9 @@ impl Run {
             // Even a partial write can start tests. Never request fallback
             // after the first dispatch, including when earlier files were empty.
             self.dispatched = true;
+            if split {
+                return self.dispatch_batch(pool, worker, id, &file, out);
+            }
             pool.dispatch(worker, id, path.clone())?;
         }
         Ok(())
@@ -225,6 +230,7 @@ impl Run {
         pool: &mut WorkerPool,
         stream: FileStream,
         out: &mut impl Write,
+        split: bool,
     ) -> Result<Stop> {
         let mut eof = false;
         loop {
@@ -248,7 +254,7 @@ impl Run {
                         Err(TryRecvError::Disconnected) => return Err("discovery aborted".into()),
                     }
                 }
-                self.dispatch(pool)?;
+                self.dispatch(pool, split && eof && self.next_id == 1, out)?;
                 if eof && self.scheduler.is_complete() {
                     return Ok(Stop::Complete);
                 }
