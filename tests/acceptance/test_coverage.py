@@ -277,3 +277,21 @@ def test_unsafe_coverage_falls_back_before_dispatch(tmp_path, options, extra):
     assert "burst: gw" not in result.output
     assert result.events[0].worker is None
     assert (tmp_path / "coverage.json").is_file()
+
+
+def test_competing_worker_entry_point_falls_back_before_import(tmp_path):
+    files = {
+        "extra-1.dist-info/METADATA": "Name: extra\nVersion: 1\n",
+        "extra-1.dist-info/entry_points.txt": "[pytest11]\npytest_cov = extra\n",
+        "extra.py": "raise AssertionError('imported the competing entry point')",
+        "app/__init__.py": "measured = True",
+        "test_once.py": "import app\nfrom probe import record\ndef test_once(request): record(request)",
+    }
+    result = run(
+        tmp_path, "plugin", files, "--cov=app", "--cov-report=json", trace=True
+    )
+    result.check(0, ["test_once.py::test_once"])
+    assert "local entry point shadows worker plugin pytest_cov" in result.output
+    assert "burst: gw" not in result.output
+    assert result.events[0].worker is None
+    assert (tmp_path / "coverage.json").is_file()

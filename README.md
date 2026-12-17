@@ -118,9 +118,10 @@ file, use `--dist=loadscope` or `--dist=loadgroup` to let independent classes
 or groups run on different workers.
 
 Burst recognizes the installed pytest11 entry points for **pytest-mock**,
-**Faker** and **pytest-cov**. It checks the distribution, module and
-registered hooks. Explicit `-p pytest_mock`, `-p faker` and `-p pytest_cov`
-also reach workers with plugin autoload disabled.
+**Faker**, **pytest-cov** and [**pytest-socket**](docs/pytest-socket.md).
+It checks the distribution, module and registered hooks. Explicit
+`-p pytest_mock`, `-p faker`, `-p pytest_cov` and `-p socket` also reach
+workers with plugin autoload disabled.
 
 For [parallel coverage](docs/coverage.md), use pytest-cov 7.0 or 7.1 with
 one source directory below the working directory and default coverage.py

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from ._controller import ControllerError
-from ._plugins import identity_reason
+from ._plugins import identity_reason, worker_loading_reason
 
 if TYPE_CHECKING:
     from coverage import Coverage
@@ -69,6 +69,8 @@ def active_reason(
         or type(plugin.cov_controller) is not Central
     ):
         return "pytest-cov needs a supported local coverage controller"
+    if reason := worker_loading_reason(config, "pytest_cov"):
+        return reason
 
     # A pytest console script can load coverage.py before adding cwd to the
     # import path. A local coverage.py would then run in workers alone.
