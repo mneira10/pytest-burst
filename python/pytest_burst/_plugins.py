@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from importlib.machinery import PathFinder
+from importlib.metadata import distributions
 from pathlib import Path
 from types import ModuleType
 
@@ -12,6 +14,16 @@ import pytest
 # providers are reviewed individually. An empty hook set alone isn't enough.
 WORKER_PLUGINS = {
     "faker": ("faker", "faker.contrib.pytest.plugin", set()),
+    "socket": (
+        "pytest-socket",
+        "pytest_socket",
+        {
+            "pytest_addoption",
+            "pytest_configure",
+            "pytest_runtest_setup",
+            "pytest_runtest_teardown",
+        },
+    ),
     "pytest_mock": (
         "pytest-mock",
         "pytest_mock",
@@ -39,6 +51,34 @@ _IDLE_COV = {
     "cov_precision": None,
     "cov_context": None,
 }
+
+
+def worker_loading_reason(config: pytest.Config, name: str) -> str | None:
+    """Check that workers can load the same pytest11 entry point at startup."""
+    # Workers parse options before they know which files (and hence which
+    # conftests) they will receive. A conftest alone cannot guarantee loading.
+    disabled = config.option.disable_plugin_autoload or os.environ.get(
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD"
+    )
+    if (
+        disabled
+        and name not in config.option.plugins
+        and name not in os.environ.get("PYTEST_PLUGINS", "").split(",")
+    ):
+        project = WORKER_PLUGINS[name][0]
+        return f"{project} needs -p {name} with plugin autoload disabled"
+    # The worker's extra search location can supply a competing registration
+    # under the same name without shadowing the implementation module.
+    try:
+        if any(
+            ep.group == "pytest11" and ep.name == name
+            for dist in distributions(path=[str(config.invocation_params.dir)])
+            for ep in dist.entry_points
+        ):
+            return f"local entry point shadows worker plugin {name}"
+    except (OSError, ValueError) as error:
+        return f"cannot inspect local entry points for {name} ({error})"
+    return None
 
 
 def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str | None:
@@ -71,6 +111,12 @@ def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str |
         != Path(dist.locate_file(f"{package}/__init__.py")).absolute()
     ):
         return f"local module shadows worker plugin {name}"
+    if name == "socket":
+        # A new policy option could be lost when rebuilding the worker
+        # command even if the plugin still implements the same four hooks.
+        if dist.version not in {"0.7.0", "0.8.0", "0.8.1"}:
+            return f"unsupported pytest-socket version {dist.version}"
+        return worker_loading_reason(config, name)
     if name == "pytest_cov":
         options = {
             key: value
