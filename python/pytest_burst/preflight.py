@@ -12,6 +12,7 @@ import glob
 import os
 import stat
 from fnmatch import fnmatch
+from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
@@ -33,6 +34,7 @@ _TRUSTED_MODULES = {
     *(f"_pytest.{name}" for name in default_plugins),
 }
 _PER_TEST_HOOKS = {"pytest_generate_tests", "pytest_make_parametrize_id"}
+_VENV_MARKERS = ("pyvenv.cfg", os.path.join("conda-meta", "history"))
 
 _FULL_RUN_OPTIONS = (
     "--collect-only",
@@ -208,7 +210,7 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
 
 
 def _import_collision(
-    config: pytest.Config, names: dict[str, Path | None], parent: Path, name: str
+    config: pytest.Config, names: dict[str, str | None], parent: str, name: str
 ) -> bool:
     """Separate workers can hide pytest's import-file-mismatch error.
 
@@ -219,8 +221,8 @@ def _import_collision(
         names[name] = parent
         return False
 
-    def selected(directory: Path) -> bool:
-        path = directory / name
+    def selected(directory: str) -> bool:
+        path = Path(directory, name)
         return path_matches_patterns(path, config.getini("python_files")) and not (
             pytest_ignore_collect(collection_path=path, config=config)
         )
@@ -232,11 +234,35 @@ def _import_collision(
     return first is None or selected(first)
 
 
+def _maybe_venv(directory: str) -> bool:
+    """Rule out pytest 8.4 and 9's venv markers without building Paths."""
+    for marker in _VENV_MARKERS:
+        try:
+            os.stat(os.path.join(directory, marker))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass  # Leave errors and marker file types to pytest_ignore_collect.
+        return True
+    return False
+
+
 def _directory_reason(
-    config: pytest.Config, pending: list[Path], names: dict[str, Path | None]
+    config: pytest.Config, pending: list[str], names: dict[str, str | None]
 ) -> str | None:
     """Check selected trees once. Leave ordinary file matching to Rust."""
     manager = config.pluginmanager
+    patterns = config.getini("norecursedirs")
+    # _plugin_reason ruled out conftest ignores. Without command-line ignores
+    # or path patterns, pytest's fnmatch_ex only needs the entry name.
+    basename_only = not (config.option.ignore or config.option.ignore_glob) and all(
+        "/" not in pattern and os.sep not in pattern for pattern in patterns
+    )
+
+    @lru_cache
+    def excluded_name(name: str) -> bool:
+        return name == "__pycache__" or any(fnmatch(name, p) for p in patterns)
+
     while pending:
         directory = pending.pop()
         with os.scandir(directory) as entries:
@@ -274,17 +300,26 @@ def _directory_reason(
                 )
                 if not (is_dir or link or ambiguous or fnmatch(name, "test*.txt")):
                     continue
-                # Use pytest's built-in predicate directly, never invoke hooks.
-                # Only directories and potential hazards need a lookup here.
-                child = Path(entry.path)
-                if pytest_ignore_collect(collection_path=child, config=config):
+                # DirEntry already identified directories. Ask pytest about
+                # every potential exclusion or hazard, never invoke hooks.
+                needs_check = (
+                    not is_dir
+                    or link
+                    or ambiguous
+                    or not basename_only
+                    or excluded_name(name)
+                    or _maybe_venv(entry.path)
+                )
+                if needs_check and pytest_ignore_collect(
+                    collection_path=Path(entry.path), config=config
+                ):
                     continue
                 if link:
                     return f"symlink or junction at {entry.path}"
                 if ambiguous:
                     return f"ambiguous pytest path {entry.path}"
                 if is_dir:
-                    pending.append(child)
+                    pending.append(entry.path)
                 else:
                     # Rust also rejects these with -p no:doctest.
                     return f"possible doctest {entry.path}"
@@ -303,7 +338,7 @@ def _target_reason(config: pytest.Config) -> str | None:
     paths: set[Path] = set()
     selectors: dict[Path, list[tuple[str, ...]]] = {}
     directories = []
-    names: dict[str, Path | None] = {}
+    names: dict[str, str | None] = {}
     for arg in config.args:  # Includes pytest's expansion of testpaths.
         arg.encode("utf-8")
         filename, separator, selector = arg.partition("::")
@@ -325,7 +360,7 @@ def _target_reason(config: pytest.Config) -> str | None:
             return f"symlinked collection target {arg}"
         paths.add(path)
         if path.is_dir() and not separator:
-            directories.append(path)
+            directories.append(str(path))
         elif path.suffix != ".py" or not path.is_file():
             return f"unsupported collection target {arg}"
         elif config.option.importmode != "importlib":

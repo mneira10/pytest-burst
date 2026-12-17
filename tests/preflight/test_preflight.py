@@ -198,12 +198,66 @@ def test_ignored_directories_and_blocked_plugins(tmp_path):
     assert decide(tmp_path, *blocked, "--ignore=test_doc.txt") is None
 
 
+def test_virtual_environment_markers_are_checked_per_directory(tmp_path):
+    for parent, marker in (("one", "pyvenv.cfg"), ("two", "conda-meta/history")):
+        directory = tmp_path / parent / "pkg"
+        write(directory / marker, "")
+        write(directory / "conftest.py", "raise AssertionError('ignored')")
+    assert decide(tmp_path) is None
+
+    # Neither a directory named pyvenv.cfg nor a plain conda-meta file counts.
+    ordinary = tmp_path / "three/pkg"
+    (ordinary / "pyvenv.cfg").mkdir(parents=True)
+    write(ordinary / "conda-meta", "")
+    write(ordinary / "conftest.py", "raise AssertionError('early import')")
+    assert str(ordinary / "conftest.py") in decide(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--ignore=one/./pkg",),
+        ("--ignore-glob=o?e/pkg",),
+        ("-o", "norecursedirs=one/pkg"),
+    ],
+)
+def test_directory_exclusions_can_depend_on_the_parent(tmp_path, args):
+    write(tmp_path / "one/pkg/conftest.py", "raise AssertionError('ignored')")
+    assert decide(tmp_path, *args) is None
+    other = tmp_path / "two/pkg/conftest.py"
+    write(other, "raise AssertionError('early import')")
+    assert str(other) in decide(tmp_path, *args)
+
+
+def test_nested_duplicate_imports_respect_file_ignores(tmp_path):
+    for parent in ("one", "two"):
+        write(tmp_path / parent / "pkg/test_same.py", "raise AssertionError")
+    assert "import collision" in decide(tmp_path)
+    assert decide(tmp_path, "--ignore=one/pkg/test_same.py") is None
+    assert decide(tmp_path, "--import-mode=importlib") is None
+
+
 def test_recursive_symlinks_fail_closed(tmp_path):
     try:
         (tmp_path / "loop").symlink_to(tmp_path, target_is_directory=True)
     except OSError as error:
         pytest.skip(f"cannot create a directory symlink: {error}")
     assert "symlink" in decide(tmp_path)
+    assert decide(tmp_path, "-o", "norecursedirs=lo?p") is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX permissions")
+def test_unreadable_directory_only_fails_if_selected(tmp_path):
+    directory = tmp_path / "pkg/closed"
+    directory.mkdir(parents=True)
+    directory.chmod(0)
+    try:
+        if os.access(directory, os.R_OK):
+            pytest.skip("can still read mode 000 directories")
+        assert "cannot inspect collection paths" in decide(tmp_path)
+        assert decide(tmp_path, "-o", "norecursedirs=closed") is None
+    finally:
+        directory.chmod(0o700)
 
 
 def test_overlapping_arguments(tmp_path):
