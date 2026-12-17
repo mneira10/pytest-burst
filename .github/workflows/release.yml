@@ -1,0 +1,162 @@
+name: Release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this run's artifacts to PyPI after approval (protected version tag only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  MATURIN: maturin==1.16.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Reject publication outside a protected release tag
+        if: inputs.publish && (github.repository != 'mneira10/pytest-burst' || github.ref_type != 'tag' || !github.ref_protected)
+        run: |
+          echo "::error::Publishing requires a protected version tag in mneira10/pytest-burst"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: false
+      - name: Build and inspect the source distribution
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          uvx --python 3.14 --from "$MATURIN" maturin sdist --out dist
+          python3 tools/check_release.py dist --source-only --ref "$GITHUB_REF"
+      - name: Install from source through the build backend and exercise both commands
+        run: bash tools/smoke_release.sh dist/*.tar.gz 3.14 '9.*'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    needs: source
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc }
+          # uv's native Windows ARM64 Python builds start at 3.11.
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, oldest: "3.11" }
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      # No checkout. Every wheel is built from the single tested sdist.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-sdist
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: false
+      - name: Build a portable native wheel
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET" --no-self-update
+          mkdir source
+          tar -xzf ./*.tar.gz -C source --strip-components=1
+          cd source
+          tools=(--python 3.14 --from "$MATURIN")
+          flags=(--compatibility pypi)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tools+=(--with ziglang==0.17.1)
+            flags=(--zig --compatibility manylinux_2_17 --auditwheel check)
+          fi
+          uvx "${tools[@]}" maturin build --release --locked --target "$TARGET" "${flags[@]}" --out ../dist
+      - name: Smoke-test the installed wheel with pytest 8.4 and 9
+        env:
+          OLDEST: ${{ matrix.oldest || '3.10' }}
+        working-directory: source
+        run: |
+          bash tools/smoke_release.sh ../dist/*.whl "$OLDEST" '8.4.*'
+          bash tools/smoke_release.sh ../dist/*.whl 3.14 '9.*'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  stage:
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.candidate.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          merge-multiple: true
+          path: candidate/dist
+      - name: Check the complete distribution set, metadata and RECORD hashes
+        run: |
+          python3 tools/check_release.py candidate/dist --ref "$GITHUB_REF"
+          uvx --python 3.14 twine==7.0.0 check --strict candidate/dist/*
+          for wheel in candidate/dist/*.whl; do
+            uvx --python 3.14 wheel==0.48.0 unpack --dest "unpacked/$(basename "$wheel")" "$wheel"
+          done
+          cd candidate
+          sha256sum dist/* | tee SHA256SUMS
+      - id: candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
+
+  publish:
+    needs: stage
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.publish &&
+      github.repository == 'mneira10/pytest-burst' &&
+      github.ref_protected && startsWith(github.ref, 'refs/tags/v') &&
+      needs.stage.outputs.artifact-id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact-id }}
+          merge-multiple: true
+      - run: sha256sum --check --strict SHA256SUMS
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
