@@ -11,6 +11,36 @@ from .project import BURST, XDIST, run
 MODES = ("loadfile", "loadscope", "loadgroup")
 
 
+@pytest.mark.parametrize("mode", ["worksteal", *MODES])
+def test_one_worker_preserves_interleaved_hook_order(tmp_path, mode):
+    files = {
+        "conftest.py": """
+            def pytest_collection_modifyitems(items):
+                items.sort(key=lambda item: item.name)
+        """,
+        "test_a.py": """
+            import pytest
+            from probe import record
+            pytestmark = pytest.mark.xdist_group("a")
+            def test_2(request): record(request, "visit")
+            def test_4(request): record(request, "visit")
+            def test_5(request): record(request, "visit")
+        """,
+        "test_b.py": """
+            import pytest
+            from probe import record
+            pytestmark = pytest.mark.xdist_group("b")
+            def test_1(request): record(request, "visit")
+            def test_3(request): record(request, "visit")
+        """,
+    }
+    serial = run(tmp_path / "serial", "serial", files)
+    result = run(tmp_path / "burst", "plugin", files, "-n1", f"--dist={mode}")
+    assert serial.status == result.status == 0, result.output
+    assert {e.worker for e in result.events} == {"gw0"}
+    assert [e.nodeid for e in result.events] == [e.nodeid for e in serial.events]
+
+
 def owner(result, *nodeids):
     workers = {
         e.worker for e in result.events if e.nodeid in nodeids and e.phase == "call"

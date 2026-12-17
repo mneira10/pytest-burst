@@ -82,6 +82,16 @@ def test_grouped_burst_rejects_split_files_even_with_complete_reports(sessions):
         sessions[worker].collected = len(nodes)
         sessions[worker].events = {node: CALLED}
     sessions["main"].events = dict.fromkeys(nodes, PASSED)
+    # Loadgroup and loadscope collect everywhere but may split a file.
+    validate(
+        sessions,
+        "burst",
+        2,
+        Counter(nodes),
+        sessions["main"].events,
+        False,
+        full_collection=True,
+    )
     with pytest.raises(ValueError, match="grouped file"):
         validate(
             sessions,

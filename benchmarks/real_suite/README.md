@@ -1,5 +1,9 @@
 # Timing an existing pytest suite
 
+For the roadmap comparison across pinned upstream projects, use the
+[isolated local corpus](../corpus/README.md). It preserves project plugin
+discovery and keeps failed, fallback and missing projects in the total.
+
 This opt-in check measures launch to first setup and launch to exit for one
 unchanged selection. All commands run in the current checkout and can have
 the usual test side effects. The example below uses only pytest-burst's own

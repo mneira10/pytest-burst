@@ -37,7 +37,8 @@ burst
 
 ## Migrate from pytest-xdist
 
-Replace pytest-xdist with the wheel in your test environment to keep
+If you have a prebuilt wheel, [try Burst without Rust](docs/migration.md)
+in a fresh environment. Replace pytest-xdist with the wheel to keep
 `pytest -n auto --dist=worksteal` unchanged. The `burst` command disables
 xdist and sets `-n auto --dist=worksteal` by default.
 
@@ -139,9 +140,9 @@ before assigning any tests**.
 - Repeated or overlapping selectors, such as a class and one of its methods,
   a function and one of its parameters, a file and a node in it, overlapping
   directories, or `--keep-duplicates`. Pytest versions differ on these cases.
-- Suite-wide hooks such as `pytest_collection_modifyitems` in worksteal mode.
-  For this hook in an already loaded conftest, try `--dist=loadfile` so
-  each worker sees the full selection.
+- Suite-wide hooks outside the [supported selection patterns](docs/placement.md#project-collection-hooks).
+  For a simple `pytest_collection_modifyitems` in an already loaded conftest,
+  worksteal announces a switch to `loadfile` so each worker sees the full selection.
 
 Use xdist for remote execution or custom schedulers.
 

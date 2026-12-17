@@ -96,7 +96,15 @@ def reports(events):
 
 
 def validate(
-    sessions, engine, workers, expected, reference, fallback, *, grouped=False
+    sessions,
+    engine,
+    workers,
+    expected,
+    reference,
+    fallback,
+    *,
+    grouped=False,
+    full_collection=False,
 ):
     burst = engine.startswith("burst")
     parallel = engine != "serial" and not fallback
@@ -115,7 +123,7 @@ def validate(
     actual = {}
     owners = {}
     placement = parallel and burst and grouped
-    streaming = parallel and burst and not grouped
+    streaming = parallel and burst and not (grouped or full_collection)
     for name in required or {"main"}:
         session = sessions[name]
         if session.workers != (workers if parallel else 0) or session.burst_worker != (

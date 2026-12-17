@@ -78,6 +78,12 @@ def check_sdist(path, version):
             ROOT / "pyproject.toml",
             ROOT / "README.md",
             ROOT / "LICENSE",
+            # Wheel jobs have no checkout. They run these checks from the sdist.
+            ROOT / "tools/smoke_release.sh",
+            ROOT / "tests/packaging/test_wheel.py",
+            ROOT / "tests/acceptance/__init__.py",
+            ROOT / "tests/acceptance/project.py",
+            ROOT / "tests/acceptance/test_behavior.py",
             *ROOT.glob("src/**/*.rs"),
             *ROOT.glob("crates/*/src/**/*.rs"),
             *ROOT.glob("python/pytest_burst/**/*.py"),

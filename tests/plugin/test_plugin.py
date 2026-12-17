@@ -30,6 +30,8 @@ def project(tmp_path):
         "import os\n"
         "def fallback_reason(config):\n"
         "    return os.environ.get('FAKE_PREFLIGHT')\n"
+        "def full_collection_reason(config):\n"
+        "    return os.environ.get('FAKE_FULL_COLLECTION')\n"
     )
     info = tmp_path / "pytest_burst-0.0.dist-info"
     info.mkdir()
@@ -191,6 +193,20 @@ def test_testpaths_and_default_distribution(project, tmp_path):
     assert request["paths"] == ["suite"]
     assert request["workers"] == 3
     assert request["dist"] == "worksteal"
+
+
+@pytest.mark.parametrize("dist", ["worksteal", "loadgroup"])
+def test_full_collection_keeps_explicit_placement(project, tmp_path, dist):
+    write_test(tmp_path, "def test_one(): pass")
+    result = project("-n2", f"--dist={dist}", FAKE_FULL_COLLECTION="project hook")
+    check(result)
+    assert "falling back" not in result.stderr
+    assert ("for full collection (project hook)" in result.stderr) == (
+        dist == "worksteal"
+    )
+    assert request_data(tmp_path)["dist"] == (
+        "loadfile" if dist == "worksteal" else dist
+    )
 
 
 @pytest.mark.parametrize("args", [(), ("-n", "0", "--dist=worksteal")])
