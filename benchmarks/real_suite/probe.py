@@ -1,0 +1,73 @@
+"""Execution-only adapter for the shared probe, copied beside it at launch."""
+
+import json
+import os
+
+import _base_probe as base
+import pytest
+
+
+def _isolate():
+    # The controller needs these until it starts workers or decides to fall
+    # back. In an executor the probe is already open and plugins are loaded.
+    for key in (
+        "PYTEST_PLUGINS",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS",
+        "PYTEST_BURST_EXECUTABLE",
+        "PYTHONPATH",
+        "BURST_BENCH_TRACE",
+    ):
+        os.environ.pop(key, None)
+    if os.environ.pop("BURST_BENCH_NESTED", None):
+        for key in (
+            "PYTEST_BURST_WORKER",
+            "PYTEST_XDIST_WORKER",
+            "PYTEST_XDIST_WORKER_COUNT",
+            "PYTEST_XDIST_TESTRUNUID",
+        ):
+            os.environ.pop(key, None)
+
+
+def pytest_sessionstart(session):
+    global burst_worker, current, selected
+    base.pytest_sessionstart(session)
+    burst_worker = os.environ.get("PYTEST_BURST_WORKER") == "1"
+    current = None
+    selected = []
+    if "PYTEST_XDIST_WORKER" in os.environ or not session.config.getoption(
+        "numprocesses", default=None
+    ):
+        _isolate()
+
+    def finish():
+        # xdist collects the complete selection even on idle workers. A Burst
+        # worker replaces session.items on every file, so save those at setup.
+        nodes = selected if burst_worker else [i.nodeid for i in session.items]
+        data = [session.testscollected, burst_worker, nodes]
+        base.trace.write("finish\t" + json.dumps(data) + "\n")
+
+    session.config.add_cleanup(finish)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    global current
+    base.pytest_runtest_setup(item)
+    if current is not item.session.items:
+        if current is None:
+            _isolate()  # Also cover an executor after controller fallback.
+        current = item.session.items
+        if burst_worker:
+            selected.extend(i.nodeid for i in current)
+
+
+pytest_runtest_call = base.pytest_runtest_call
+
+
+def pytest_runtest_logreport(report):
+    if hasattr(report, "wasxfail"):
+        # Ordinary skip and xfail (or pass and XPASS) have the same outcome.
+        base.trace.write(f"{report.when}\tx{report.outcome}\t{report.nodeid}\n")
+    else:
+        base.pytest_runtest_logreport(report)

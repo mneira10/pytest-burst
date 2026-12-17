@@ -1,0 +1,274 @@
+{
+  "machine": {
+    "os": "Linux",
+    "arch": "x86_64",
+    "logical_cpus": 16,
+    "affinity": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "python": "3.12.14",
+    "packages": {
+      "pytest": "9.2.0",
+      "pytest-xdist": "3.9.0",
+      "pytest-burst": "0.1.0"
+    }
+  },
+  "workers": 2,
+  "timeout_s": 120,
+  "repeats": 4,
+  "contention": "shared",
+  "nested_pytest": true,
+  "selectors_sha256": "fdd61d9a7e023103a3ca73f501b7a5eccb4d344345d77c0f602cb742be97ec03",
+  "selected": 161,
+  "selection_sha256": "d8307ce6695c52235f40ac927e61b8043ae6f098bd3ab65b8e90b79fd8df5871",
+  "outcomes_sha256": "835187962166df94a5f68a10f6e9c8aa95b1e20886713a52445b330bb1ab3ed8",
+  "reference": {
+    "engine": "serial",
+    "mode": "serial",
+    "workers": 0,
+    "active_executors": 1,
+    "calls": 161,
+    "exit_status": 0,
+    "first_setup_ns": 205430015,
+    "exit_ns": 77731512706,
+    "load1": 6.81
+  },
+  "samples": [
+    {
+      "engine": "serial",
+      "mode": "serial",
+      "workers": 0,
+      "active_executors": 1,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 708322364,
+      "exit_ns": 72562817281,
+      "load1": 8.25
+    },
+    {
+      "engine": "xdist",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 403978119,
+      "exit_ns": 39388867324,
+      "load1": 7.14
+    },
+    {
+      "engine": "burst-pytest",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 320157822,
+      "exit_ns": 49467078549,
+      "load1": 7.19
+    },
+    {
+      "engine": "burst",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 350774945,
+      "exit_ns": 36284032957,
+      "load1": 8.31
+    },
+    {
+      "engine": "xdist",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 477436349,
+      "exit_ns": 49912599228,
+      "load1": 7.05
+    },
+    {
+      "engine": "burst-pytest",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 774720597,
+      "exit_ns": 67726742839,
+      "load1": 8.58
+    },
+    {
+      "engine": "burst",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 491607615,
+      "exit_ns": 65393877806,
+      "load1": 12.9
+    },
+    {
+      "engine": "serial",
+      "mode": "serial",
+      "workers": 0,
+      "active_executors": 1,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 270621778,
+      "exit_ns": 100750966326,
+      "load1": 13.26
+    },
+    {
+      "engine": "burst-pytest",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 970321362,
+      "exit_ns": 52809976608,
+      "load1": 10.6
+    },
+    {
+      "engine": "burst",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 523152247,
+      "exit_ns": 41432121375,
+      "load1": 11.4
+    },
+    {
+      "engine": "serial",
+      "mode": "serial",
+      "workers": 0,
+      "active_executors": 1,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 186690868,
+      "exit_ns": 54279612297,
+      "load1": 10.3
+    },
+    {
+      "engine": "xdist",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 362910813,
+      "exit_ns": 26161360648,
+      "load1": 6.23
+    },
+    {
+      "engine": "burst",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 284342929,
+      "exit_ns": 30220894165,
+      "load1": 5.47
+    },
+    {
+      "engine": "serial",
+      "mode": "serial",
+      "workers": 0,
+      "active_executors": 1,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 165235341,
+      "exit_ns": 59385114191,
+      "load1": 4.7
+    },
+    {
+      "engine": "xdist",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 394342906,
+      "exit_ns": 34464018515,
+      "load1": 3.53
+    },
+    {
+      "engine": "burst-pytest",
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 161,
+      "exit_status": 0,
+      "first_setup_ns": 323681300,
+      "exit_ns": 34346094586,
+      "load1": 3.85
+    }
+  ],
+  "summary": {
+    "status": "inconclusive",
+    "reasons": [
+      "shared or unknown machine load",
+      "fewer than 30 samples per engine"
+    ],
+    "engines": {
+      "serial": {
+        "samples": 4,
+        "fallbacks": 0,
+        "first_setup_ns": {
+          "median": 228656323.0,
+          "p95": 708322364
+        },
+        "exit_ns": {
+          "median": 65973965736.0,
+          "p95": 100750966326
+        }
+      },
+      "xdist": {
+        "samples": 4,
+        "fallbacks": 0,
+        "first_setup_ns": {
+          "median": 399160512.5,
+          "p95": 477436349
+        },
+        "exit_ns": {
+          "median": 36926442919.5,
+          "p95": 49912599228
+        }
+      },
+      "burst-pytest": {
+        "samples": 4,
+        "fallbacks": 0,
+        "first_setup_ns": {
+          "median": 549200948.5,
+          "p95": 970321362
+        },
+        "exit_ns": {
+          "median": 51138527578.5,
+          "p95": 67726742839
+        }
+      },
+      "burst": {
+        "samples": 4,
+        "fallbacks": 0,
+        "first_setup_ns": {
+          "median": 421191280.0,
+          "p95": 523152247
+        },
+        "exit_ns": {
+          "median": 38858077166.0,
+          "p95": 65393877806
+        }
+      }
+    }
+  }
+}
