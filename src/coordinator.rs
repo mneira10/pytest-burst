@@ -94,7 +94,7 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
 type FileStream = Receiver<ResultFile>;
 type ResultFile = std::result::Result<Option<Candidate>, String>;
 
-fn stream_files(files: burst_discovery::Discovery) -> Result<FileStream> {
+fn stream_files(files: burst_discovery::Discovery<'static>) -> Result<FileStream> {
     let (tx, rx) = mpsc::sync_channel(64);
     thread::Builder::new()
         .name("discovery".into())
