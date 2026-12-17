@@ -9,11 +9,15 @@ import pytest
 class Recorder:
     def pytest_collection_finish(self, session):
         self.config = session.config
-        self.events = [{"type": "collected", "nodeids": [i.nodeid for i in session.items]}]
+        self.events = [
+            {"type": "collected", "nodeids": [i.nodeid for i in session.items]}
+        ]
         self.index = 0
 
     def pytest_runtest_logreport(self, report):
-        data = self.config.hook.pytest_report_to_serializable(config=self.config, report=report)
+        data = self.config.hook.pytest_report_to_serializable(
+            config=self.config, report=report
+        )
         self.events.append({"type": "report", "data": data, "item_index": self.index})
         if report.when == "teardown":
             self.index += 1

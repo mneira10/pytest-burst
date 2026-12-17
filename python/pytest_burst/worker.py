@@ -42,7 +42,7 @@ class Worker:
             raise EOFError("incomplete command")
         message = json.loads(line)
         if not isinstance(message, dict):
-            raise ValueError("expected a JSON object")
+            raise TypeError("expected a JSON object")
         return message
 
     def send(self, kind: str, **fields: Any) -> None:
@@ -253,7 +253,8 @@ def main() -> int:
         worker = Worker(commands, events)
         try:
             worker.start()
-        except BaseException as exc:
+        # pytest outcomes and interrupts also need a fatal protocol event.
+        except BaseException as exc:  # noqa: BLE001
             traceback.print_exc()
             worker.send("error", message=f"{type(exc).__name__}: {exc}")
             return 1

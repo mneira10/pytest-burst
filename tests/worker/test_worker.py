@@ -44,6 +44,7 @@ def run_worker(directory, commands, *, fatal=False):
         cwd=directory,
         env=environment(),
         input="".join(json.dumps(command) + "\n" for command in commands),
+        check=False,
         capture_output=True,
         encoding="utf-8",
         timeout=30,
@@ -540,6 +541,7 @@ def test_abort_never_reports_done_or_runs_next_assignment(tmp_path):
     "commands",
     [
         [SHUTDOWN],
+        [["init"]],
         [{"type": "init", "args": [123]}],
         [{"type": "init", "args": ["--invalid-option"]}],
         [INIT],

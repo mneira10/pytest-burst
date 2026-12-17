@@ -2,9 +2,9 @@
 
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 
 def send(kind, **fields):
@@ -54,6 +54,7 @@ for line in sys.stdin:
         print(task, path, file=log)
     if path == "inherited-pipes":
         import subprocess
+
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
         Path("descendant").write_text(str(child.pid))
         os._exit(23)
@@ -74,8 +75,12 @@ for line in sys.stdin:
         continue
     send("collected", task_id=task, nodeids=[path])
     for phase in ("setup", "call", "teardown"):
-        send("report", task_id=task, item_index=0,
-             data={"nodeid": path, "when": phase, "outcome": "passed"})
+        send(
+            "report",
+            task_id=task,
+            item_index=0,
+            data={"nodeid": path, "when": phase, "outcome": "passed"},
+        )
     send("done", task_id=task, exitstatus=0)
 
 sys.exit("unexpected stdin EOF")

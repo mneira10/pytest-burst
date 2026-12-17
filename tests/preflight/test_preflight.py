@@ -51,6 +51,7 @@ def decide(project: Path, *args: str, run_fallback: bool = False) -> str | None:
         [sys.executable, "-c", _CONTROLLER, "run" if run_fallback else "stop", *args],
         env=env,
         cwd=project,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -213,9 +214,11 @@ def test_overlapping_arguments(tmp_path):
         ("def pytest_pycollect_makeitem(name): pass", "pytest_pycollect_makeitem"),
         ("def pytest_collection_finish(session): pass", "pytest_collection_finish"),
         (
-            "import pytest\n"
-            "@pytest.hookimpl(specname='pytest_collection_modifyitems')\n"
-            "def pytest_alias(items): pass",
+            (
+                "import pytest\n"
+                "@pytest.hookimpl(specname='pytest_collection_modifyitems')\n"
+                "def pytest_alias(items): pass"
+            ),
             "pytest_collection_modifyitems",
         ),
         ("collect_ignore = ['test_a.py']", "collect_ignore"),

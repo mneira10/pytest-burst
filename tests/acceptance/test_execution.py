@@ -134,7 +134,7 @@ def test_worker_crash_fails_without_retry(tmp_path, runner):
     assert result.status in (1, 2, 3), result.output
     result.check_calls(["test_lost.py::test_lost"])
     assert result.events[0].worker in ("gw0", "gw1")
-    assert re.search(r"\b(?:worker|gw[01])\b", result.output, re.I)
+    assert re.search(r"\b(?:worker|gw[01])\b", result.output, re.IGNORECASE)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="uses POSIX SIGINT delivery")
@@ -155,7 +155,9 @@ def test_interrupt_after_test_starts(tmp_path, runner):
     result.check(2, ["test_stop.py::test_stop"])
     if runner in BURST:
         assert result.events[0].worker in ("gw0", "gw1")
-    assert re.search(r"\b(?:KeyboardInterrupt|interrupt(?:ed)?)\b", result.output, re.I)
+    assert re.search(
+        r"\b(?:KeyboardInterrupt|interrupt(?:ed)?)\b", result.output, re.IGNORECASE
+    )
     assert "RuntimeError: did not receive SIGINT" not in result.output
 
 
