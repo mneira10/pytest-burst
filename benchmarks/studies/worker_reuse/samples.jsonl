@@ -1,0 +1,40 @@
+{"metadata": {"python": "3.12.14", "pytest": "9.2.0", "platform": "Linux-7.2.7-arch1-Watanare-T2-1-t2-x86_64-with-glibc2.44", "repeats": 6}}
+{"shape": "focused", "mode": "prime", "iteration": 0, "python": 12235891, "pytest": 96592062, "worker": 710424, "dispatch": 110381484, "init": 36790667, "pickup": 6980166, "first": 154152317, "total": 207286306}
+{"shape": "focused", "mode": "exec", "iteration": 1, "python": 12087413, "pytest": 97703985, "worker": 925751, "dispatch": 110785177, "init": 28939900, "pickup": 6175189, "first": 145900266, "total": 185090852}
+{"shape": "focused", "mode": "fork", "iteration": 1, "dispatch": 845723, "init": 32268851, "pickup": 6347133, "first": 39461707, "total": 82473960}
+{"shape": "focused", "mode": "fork", "iteration": 2, "dispatch": 972150, "init": 33441739, "pickup": 6427880, "first": 40841769, "total": 109117812}
+{"shape": "focused", "mode": "exec", "iteration": 2, "python": 13777455, "pytest": 112141721, "worker": 1070816, "dispatch": 127056278, "init": 34199175, "pickup": 6680611, "first": 167936064, "total": 220162221}
+{"shape": "focused", "mode": "exec", "iteration": 3, "python": 11910394, "pytest": 103825753, "worker": 934895, "dispatch": 116734387, "init": 29922619, "pickup": 6702899, "first": 153359905, "total": 190804484}
+{"shape": "focused", "mode": "fork", "iteration": 3, "dispatch": 859296, "init": 36580510, "pickup": 6917998, "first": 44357804, "total": 91241647}
+{"shape": "focused", "mode": "fork", "iteration": 4, "dispatch": 842419, "init": 33026038, "pickup": 6413088, "first": 40281545, "total": 91323914}
+{"shape": "focused", "mode": "exec", "iteration": 4, "python": 12235222, "pytest": 103532834, "worker": 950498, "dispatch": 116787954, "init": 29726581, "pickup": 6117547, "first": 152632082, "total": 196661280}
+{"shape": "focused", "mode": "exec", "iteration": 5, "python": 11465340, "pytest": 92740643, "worker": 769743, "dispatch": 105037556, "init": 27636578, "pickup": 5873862, "first": 138547996, "total": 175019190}
+{"shape": "focused", "mode": "fork", "iteration": 5, "dispatch": 940035, "init": 33696512, "pickup": 6547270, "first": 41183817, "total": 81661873}
+{"shape": "focused", "mode": "fork", "iteration": 6, "dispatch": 999671, "init": 36382556, "pickup": 6215206, "first": 43597433, "total": 91553181}
+{"shape": "focused", "mode": "exec", "iteration": 6, "python": 12318990, "pytest": 96227926, "worker": 775949, "dispatch": 109384705, "init": 28116974, "pickup": 5837996, "first": 143339675, "total": 177411216}
+{"shape": "files", "mode": "prime", "iteration": 0, "python": 13034000, "pytest": 101642310, "worker": 920960, "dispatch": 116627316, "init": 35007706, "pickup": 3786158, "first": 155421180, "total": 318961920}
+{"shape": "files", "mode": "exec", "iteration": 1, "python": 11258973, "pytest": 94302564, "worker": 774457, "dispatch": 106400525, "init": 29799284, "pickup": 3236821, "first": 139436630, "total": 304774221}
+{"shape": "files", "mode": "fork", "iteration": 1, "dispatch": 956550, "init": 34666310, "pickup": 3933393, "first": 39556253, "total": 235656742}
+{"shape": "files", "mode": "fork", "iteration": 2, "dispatch": 950275, "init": 34271733, "pickup": 3822275, "first": 39044283, "total": 204205024}
+{"shape": "files", "mode": "exec", "iteration": 2, "python": 12138375, "pytest": 95662572, "worker": 854053, "dispatch": 108788263, "init": 30531172, "pickup": 3395801, "first": 142715236, "total": 318630070}
+{"shape": "files", "mode": "exec", "iteration": 3, "python": 12023915, "pytest": 105709887, "worker": 761480, "dispatch": 118558396, "init": 28731200, "pickup": 2951044, "first": 150240640, "total": 313542061}
+{"shape": "files", "mode": "fork", "iteration": 3, "dispatch": 961966, "init": 34130201, "pickup": 3833364, "first": 38925531, "total": 211807203}
+{"shape": "files", "mode": "fork", "iteration": 4, "dispatch": 828663, "init": 31675117, "pickup": 3169949, "first": 35673729, "total": 215868243}
+{"shape": "files", "mode": "exec", "iteration": 4, "python": 11655725, "pytest": 99606625, "worker": 947102, "dispatch": 112269300, "init": 29105355, "pickup": 3331754, "first": 144706409, "total": 345167099}
+{"shape": "files", "mode": "exec", "iteration": 5, "python": 12211989, "pytest": 115475689, "worker": 1017283, "dispatch": 128776793, "init": 31107001, "pickup": 3797418, "first": 163681212, "total": 352938354}
+{"shape": "files", "mode": "fork", "iteration": 5, "dispatch": 887400, "init": 30989862, "pickup": 3251074, "first": 35128336, "total": 212176232}
+{"shape": "files", "mode": "fork", "iteration": 6, "dispatch": 1086525, "init": 32299182, "pickup": 3358082, "first": 36743789, "total": 209391082}
+{"shape": "files", "mode": "exec", "iteration": 6, "python": 11773944, "pytest": 97178014, "worker": 764840, "dispatch": 109777209, "init": 28815773, "pickup": 3477565, "first": 142070547, "total": 311718759}
+{"shape": "params", "mode": "prime", "iteration": 0, "python": 11461199, "pytest": 92209089, "worker": 748864, "dispatch": 105375611, "init": 30948421, "pickup": 7151142, "first": 143475174, "total": 246693056}
+{"shape": "params", "mode": "exec", "iteration": 1, "python": 11693083, "pytest": 98995027, "worker": 853040, "dispatch": 111604492, "init": 28468737, "pickup": 7739486, "first": 147812715, "total": 255497752}
+{"shape": "params", "mode": "fork", "iteration": 1, "dispatch": 867159, "init": 32851951, "pickup": 7133193, "first": 40852303, "total": 154285262}
+{"shape": "params", "mode": "fork", "iteration": 2, "dispatch": 874026, "init": 32038428, "pickup": 7512495, "first": 40424949, "total": 150665178}
+{"shape": "params", "mode": "exec", "iteration": 2, "python": 11630482, "pytest": 100822324, "worker": 930975, "dispatch": 113446900, "init": 28329416, "pickup": 6982743, "first": 148759059, "total": 246024978}
+{"shape": "params", "mode": "exec", "iteration": 3, "python": 11596728, "pytest": 94314946, "worker": 843481, "dispatch": 106827457, "init": 27615813, "pickup": 7041622, "first": 141484892, "total": 240973009}
+{"shape": "params", "mode": "fork", "iteration": 3, "dispatch": 1066773, "init": 31786407, "pickup": 7584835, "first": 40438015, "total": 156005591}
+{"shape": "params", "mode": "fork", "iteration": 4, "dispatch": 1091167, "init": 34106083, "pickup": 7663891, "first": 42861141, "total": 168019346}
+{"shape": "params", "mode": "exec", "iteration": 4, "python": 13357267, "pytest": 103636615, "worker": 812196, "dispatch": 117871168, "init": 28374391, "pickup": 7159978, "first": 153405537, "total": 258693268}
+{"shape": "params", "mode": "exec", "iteration": 5, "python": 11257442, "pytest": 100437474, "worker": 862854, "dispatch": 112666161, "init": 34246238, "pickup": 8023257, "first": 154935656, "total": 270681803}
+{"shape": "params", "mode": "fork", "iteration": 5, "dispatch": 959745, "init": 37920005, "pickup": 9066398, "first": 47946148, "total": 168342407}
+{"shape": "params", "mode": "fork", "iteration": 6, "dispatch": 882902, "init": 36578680, "pickup": 9153832, "first": 46615414, "total": 161313340}
+{"shape": "params", "mode": "exec", "iteration": 6, "python": 12350313, "pytest": 102920742, "worker": 823088, "dispatch": 116161215, "init": 28059751, "pickup": 7374189, "first": 151595155, "total": 257324283}
