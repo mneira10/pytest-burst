@@ -41,6 +41,21 @@ def compare(tmp_path, files, *args, runner="plugin", fallback=None, status=0):
 
 
 @pytest.mark.parametrize("runner", BURST)
+def test_initial_conftest_cannot_shadow_controller_imports(tmp_path, runner):
+    # Pytest prepends tests/ when importing its conftest. On pytest 8.4,
+    # hashlib may first be imported by Burst's controller.
+    files = {
+        "pytest.ini": "[pytest]\ntestpaths = tests\n",
+        "tests/conftest.py": "",
+        "tests/hashlib.py": POISON,
+        "tests/test_ok.py": ITEM,
+    }
+    result = run(tmp_path, runner, files)
+    result.check(0, ["tests/test_ok.py::test_item"])
+    assert result.events[0].worker
+
+
+@pytest.mark.parametrize("runner", BURST)
 def test_custom_discovery_runs_each_selected_item_once_on_two_workers(tmp_path, runner):
     source = """
         import os
