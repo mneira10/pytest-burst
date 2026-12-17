@@ -12,7 +12,10 @@ All types are exported from `burst_runtime`.
    `type: "run"` (Rust field `kind: RequestType::Run`), `python`, `workers`,
    `dist`, `testrun_uid`, `paths` and `args`. Optional fields are `maxfail`
    (defaults to zero), `python_files`, `norecursedirs`, `ignore` and
-   `ignore_glob` (each an optional list of strings).
+   `ignore_glob` (each an optional list of strings). With an explicit
+   `--basetemp`, the optional `basetemp` string is the absolute directory
+   initialized by pytest on the controller. The pool appends
+   `--basetemp=<base>/popen-gwN` to each worker's own `init` arguments.
 2. `WorkerPool::spawn(&request)` starts the requested positive number of
    workers in the current directory. It queues initialization and returns
    without a readiness barrier.
@@ -35,6 +38,19 @@ deadline because long-running tests are valid. Use
 both. The limits run until Ready and Done respectively and are checked while
 polling, including when another worker is active. `spawn_in` adds an explicit
 working directory before the two timeout arguments.
+
+## Explicit temporary directories
+
+Give each run its own disposable `--basetemp` outside the project, working
+directory and collection paths. **Pytest removes existing contents.** The
+controller asks pytest's temporary path factory to prepare the base once,
+before worker collection, even if no test ultimately requests `tmp_path`.
+Each worker's pytest manages its own child directory, including for `-n1`.
+
+Overlapping or ambiguous paths and a disabled `tmpdir` plugin trigger serial
+fallback before Burst initializes the base. Serial pytest retains its usual
+cleanup behavior when a fixture requests a temporary directory. Without
+`--basetemp`, workers keep pytest's default temporary directory handling.
 
 ## Failure and shutdown
 

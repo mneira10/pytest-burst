@@ -415,6 +415,61 @@ def _selector_parts(selector: str) -> tuple[str, ...]:
     return (*parts, bracket + parameter) if bracket else parts
 
 
+def _basetemp_reason(config: pytest.Config, paths: set[Path]) -> str | None:
+    """Only initialize a dedicated base before workers collect the suite."""
+    value = config.option.basetemp
+    factory = getattr(config, "_tmp_path_factory", None)
+    base = getattr(factory, "_given_basetemp", None)
+    if base is None:
+        return "--basetemp requires pytest's temporary directory factory"
+
+    @lru_cache
+    def identity(path: Path) -> tuple[int, int]:
+        # Different spellings can refer to the same directory even on POSIX
+        # (for example, case-insensitive macOS volumes).
+        info = path.stat()
+        return info.st_dev, info.st_ino
+
+    try:
+        # Pytest's factory uses abspath, which can disagree with resolve for
+        # paths containing links and '..'. Never clean an ambiguous directory.
+        str(base).encode("utf-8")
+        if (
+            _unsupported_path(value)
+            or Path(value).resolve() != base
+            or base.parent.resolve(strict=True) != base.parent
+            or not base.parent.is_dir()
+            or base.is_symlink()
+            or (
+                base.exists()
+                and (not base.is_dir() or _is_link(base) or os.path.ismount(base))
+            )
+        ):
+            return "unsupported --basetemp path"
+
+        # Clearing a target before discovery can silently remove tests or
+        # fixtures. Conversely, streaming discovery must not walk worker output.
+        parents = {identity(parent) for parent in base.parents}
+        existing = identity(base) if base.exists() else None
+        protected = paths | {config.invocation_params.dir, config.rootpath}
+        if config.inipath is not None:
+            protected.add(config.inipath)
+        protected.update(
+            Path(p.__file__) for p in config.pluginmanager._conftest_plugins
+        )
+        for path in protected:
+            if path.resolve(strict=True) != path:
+                return f"ambiguous path {path} with --basetemp"
+            if identity(path) in parents or (
+                existing is not None
+                and any(identity(p) == existing for p in (path, *path.parents))
+            ):
+                return f"--basetemp overlaps {path}"
+    except (OSError, RuntimeError, UnicodeError) as error:
+        return f"cannot inspect --basetemp ({error})"
+    return None
+
+
 def _target_reason(config: pytest.Config) -> str | None:
     paths: set[Path] = set()
     selectors: dict[Path, list[tuple[str, ...]]] = {}
@@ -450,6 +505,11 @@ def _target_reason(config: pytest.Config) -> str | None:
             names[path.name] = None
         if separator:
             selectors[path] = [_selector_parts(selector)]
+
+    if config.option.basetemp is not None and (
+        reason := _basetemp_reason(config, paths)
+    ):
+        return reason
 
     # pytest 8 and 9 handle duplicate and overlapping arguments differently.
     for path, group in selectors.items():

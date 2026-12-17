@@ -19,6 +19,8 @@ pub struct ControllerRequest {
     pub testrun_uid: String,
     pub paths: Vec<String>,
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basetemp: Option<String>,
     #[serde(default)]
     pub maxfail: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]

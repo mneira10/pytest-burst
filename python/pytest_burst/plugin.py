@@ -148,8 +148,6 @@ def _unsupported(config: pytest.Config) -> str | None:
         return "--collect-only requires full collection"
     if options.maxfail:
         return "-x/--maxfail requires stopping within a file"
-    if options.basetemp:
-        return "--basetemp cannot be shared between workers"
     if hasattr(options, "log_file") and (options.log_file or config.getini("log_file")):
         return "a shared log file requires serial execution"
     if hasattr(options, "max_warnings") and (

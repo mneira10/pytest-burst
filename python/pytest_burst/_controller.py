@@ -127,7 +127,7 @@ def _worker_args(config: pytest.Config) -> list[str]:
 
 
 def _request(config: pytest.Config, workers: int, uid: str) -> dict[str, Any]:
-    return {
+    request = {
         "type": "run",
         "python": sys.executable,
         "workers": workers,
@@ -141,6 +141,14 @@ def _request(config: pytest.Config, workers: int, uid: str) -> dict[str, Any]:
         "ignore": config.option.ignore or [],
         "ignore_glob": config.option.ignore_glob or [],
     }
+    if config.option.basetemp is not None:
+        # Only pytest on the controller may clear the user-supplied directory.
+        # Keep it out of the argv shared by all workers.
+        try:
+            request["basetemp"] = str(config._tmp_path_factory.getbasetemp())
+        except OSError as exc:
+            raise ControllerError(f"cannot initialize --basetemp: {exc}") from exc
+    return request
 
 
 def _replay(
