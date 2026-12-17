@@ -60,21 +60,35 @@ pytest -p no:xdist -p no:xdist.looponfail -n auto --dist=worksteal  # Burst
 pytest -p no:burst -n auto --dist=worksteal                        # xdist
 ```
 
+### Scheduling and selection
+
+In the default `worksteal` mode, workers collect files as they arrive. Burst
+uses [past file durations](docs/history.md) to start expensive work early.
+Set `PYTEST_BURST_HISTORY=0` for a cold run or `PYTEST_BURST_TRACE=1` to
+see assignments and steals.
+
+Use [placement modes](docs/placement.md) when tests need to share a worker.
+Each worker collects the full selection first. Rust verifies that all workers
+agree before assigning whole units.
+
+- `--dist=loadfile` keeps each file together.
+- `--dist=loadscope` groups methods by class and free functions by module.
+- `--dist=loadgroup` keeps matching `xdist_group` marks together across files.
+
+Pytest resolves parameters and applies `-k` and `-m`. Burst supports common
+`python_files`, `norecursedirs`, `--ignore` and `--ignore-glob` settings.
+
 ### When Burst falls back
 
-Workers use pytest to collect each file, apply `-k` and `-m` filters and
-resolve per-test parameters. Set `PYTEST_BURST_TRACE=1` to see assignments
-and steals. In these common cases, Burst prints a reason and switches to
-**serial pytest before assigning any tests**.
+In these common cases, Burst explains why it is switching to **serial pytest
+before assigning any tests**.
 
-- `--collect-only`, `-x`/`--maxfail`, `--last-failed` and `--ignore`.
-- Unknown plugins, suite-wide hooks like `pytest_collection_modifyitems`,
-  or a `conftest.py` that pytest hasn't loaded yet.
-- Custom `python_files` or `norecursedirs`, overlapping paths or multiple node
-  IDs from the same file.
-- Distribution modes `load`, `loadfile`, `loadscope`, `loadgroup` and `each`.
-  Only `worksteal` runs in parallel. Use xdist for `xdist_group` placement,
-  remote workers or custom schedulers.
+- `--collect-only`, `-x`/`--maxfail`, `--last-failed`, `--dist=load` and `--dist=each`.
+- Unknown plugins, unloaded conftests and unsupported selection patterns.
+- Overlapping paths or multiple node IDs from the same file.
+- Suite-wide hooks such as `pytest_collection_modifyitems` in worksteal mode.
+
+Use xdist for remote execution or custom schedulers.
 
 The [preflight checks](python/pytest_burst/preflight.py) inspect loaded
 plugins and paths. Use serial pytest if tests register plugins during import
@@ -85,8 +99,11 @@ or generate parameters based on other files.
 - Session fixtures are local to each worker and can span files. Package
   fixtures can run again for each file, even on the same worker. Use
   `worker_id` (`gw0`, `gw1`, …) and the shared `testrun_uid` to isolate resources.
-- Only queued files can move. A single large file stays on one worker.
-  Burst rechecks files before dispatch and matches reports to selected
+- Work stealing moves queued files. For one expensive file with at least
+  64 independent items, opt in to [two-worker splitting](crates/burst-runtime/batches.md)
+  with `PYTEST_BURST_SPLIT=1`. Both workers import the file. Shared fixtures
+  can prevent splitting, and each transfer requires acknowledgement.
+- Worksteal rechecks files before dispatch. Burst matches reports to selected
   items. Stale files, worker crashes and missing or duplicate reports fail
   the run.
 - **Burst never retries dispatched work.** A late collection error stops new
@@ -117,14 +134,17 @@ first setup and total runtime. Burst comparisons currently require cold runs.
 - [x] Run Rust and installed-wheel tests in [CI](.github/workflows/ci.yml) on
   Linux, macOS and Windows with Python 3.10/pytest 8.4 and Python 3.14/pytest 9.
 
-### Remaining work
+### Scheduling and release
 
-- [ ] Enforce `loadfile`, `loadscope` and `loadgroup` placement during steals.
-- [ ] Split large files when the savings justify extra collection and fixture
-  setup. Compare fixture counts and elapsed time against unsplit runs.
-- [ ] Connect the [batch transfer model](crates/burst-scheduler/src/transfer.rs)
-  to real workers and test acknowledgements, node IDs and crashes in transit.
-- [ ] Publish validated benchmark data and a tagged release.
+- [x] Enforce `loadfile`, `loadscope` and `loadgroup` placement during steals.
+- [x] Test opt-in splitting with real workers, including acknowledgements,
+  node IDs, fixture lifetimes and crashes in transit.
+- [x] Record [cold benchmarks](benchmarks/studies/cold_2610f88/README.md)
+  and [existing suite measurements](benchmarks/real_suite/README.md) for
+  the initial implementation.
+- [ ] Choose splits automatically when the savings justify extra collection
+  and fixture setup.
+- [ ] Verify the [release candidate](docs/releasing.md) and publish a tagged release.
 
 ### Beyond v1
 
