@@ -198,9 +198,12 @@ def test_serial(project, tmp_path, args):
     write_test(
         tmp_path,
         """
+        import sys
+
         def test_serial(worker_id, testrun_uid):
             assert worker_id == "master"
             assert len(testrun_uid) == 32
+            assert "pytest_burst._controller" not in sys.modules
     """,
     )
     check(project(*args))
@@ -212,9 +215,12 @@ def test_bypass_worker(project, tmp_path, autoload):
     write_test(
         tmp_path,
         """
+        import sys
+
         def test_identity(worker_id, testrun_uid):
             assert worker_id == "gw2"
             assert testrun_uid == "this-run"
+            assert "pytest_burst._controller" not in sys.modules
     """,
     )
     check(
