@@ -23,7 +23,9 @@ def test_score_rewards_starting_every_shard():
 
 
 def test_paired_rounds_and_weighted_median(monkeypatch):
-    options = SimpleNamespace(repeats=3, suites=["wide", "params"])
+    options = SimpleNamespace(repeats=3, suites=["wide", "params"], cooldown=2)
+    pauses = []
+    monkeypatch.setattr(startup, "time", SimpleNamespace(sleep=pauses.append))
 
     def fake_sample(build, shape, options):
         call = (100 if shape == "wide" else 400) + build
@@ -38,6 +40,7 @@ def test_paired_rounds_and_weighted_median(monkeypatch):
 
     monkeypatch.setattr(startup, "sample", fake_sample)
     rows = list(startup.rounds({"baseline": 20, "candidate": 0}, options))
+    assert pauses == [2] * (len(rows) - 1)
     assert [row["build"] for row in rows[:8]] == [
         "baseline",
         "candidate",
@@ -109,6 +112,7 @@ def test_reusable_build_and_bad_run(tmp_path, monkeypatch):
         suites=["wide"],
         workers=2,
         repeats=1,
+        cooldown=0,
         timeout=3,
         large=False,
     )

@@ -36,7 +36,9 @@ including build hashes, machine details, options, per-worker timings, counts,
 and the summary. With `--against`, only use trusted local output. The runner
 executes the saved build again on the same workloads, alternating which build
 runs first. Both copies begin with empty Burst bytecode caches. Leave the
-machine idle and run one benchmark at a time.
+machine idle and run one benchmark at a time. If repeated launches heat up
+the machine, add `--cooldown 5` to pause five seconds between samples.
+Pauses are outside the timed interval and disabled by default.
 
 The default is three rounds of `pytest -n auto --dist=worksteal` on four
 workers. Use `--workers` to change the count. Each sample gets new processes,

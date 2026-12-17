@@ -7,6 +7,7 @@ import shutil
 import statistics
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -111,6 +112,7 @@ def timings(row):
 
 
 def rounds(builds, options):
+    first = True
     for i in range(options.repeats):
         for j, shape in enumerate(options.suites):
             # Adjacent pairs share the same workload. Alternate who goes first.
@@ -118,6 +120,9 @@ def rounds(builds, options):
             if (i + j) % 2:
                 names.reverse()
             for name in names:
+                if not first and options.cooldown:
+                    time.sleep(options.cooldown)
+                first = False
                 row = sample(builds[name], shape, options)
                 yield dict(row, build=name, shape=shape, round=i + 1)
 
@@ -239,6 +244,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=bench.positive, default=4)
     parser.add_argument("--repeats", type=bench.positive, default=3)
+    parser.add_argument(
+        "--cooldown",
+        type=bench.positive,
+        default=0,
+        metavar="SECONDS",
+        help="pause between launches outside the timed interval (default: no pause)",
+    )
     parser.add_argument("--suites", nargs="+", choices=WEIGHTS, default=list(WEIGHTS))
     parser.add_argument(
         "--large", action="store_true", help="run the full stress sizes"
