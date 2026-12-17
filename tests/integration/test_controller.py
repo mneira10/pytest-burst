@@ -7,7 +7,6 @@ import sys
 
 import pytest
 
-
 WORKER = """
 import json
 import os
@@ -74,6 +73,7 @@ def invoke(tmp_path, fault="", *, paths=None):
         input=json.dumps(request) + "\n",
         text=True,
         cwd=tmp_path,
+        check=False,
         env=dict(os.environ, FAULT=fault, PYTHONPATH=str(tmp_path)),
         capture_output=True,
         timeout=15,
@@ -90,7 +90,11 @@ def test_forwards_ordered_events_and_waits_for_shutdown(tmp_path):
     assert events[-1]["exitstatus"] == 0, events
     assert (tmp_path / "shutdown").exists()
     assert [e["type"] for e in events[:-1]] == [
-        "collected", "report", "report", "report", "done"
+        "collected",
+        "report",
+        "report",
+        "report",
+        "done",
     ] * 2
     assert {e["worker_id"] for e in events[:-1]} == {"gw0"}
     assert len({e["task_id"] for e in events[:-1]}) == 2

@@ -6,13 +6,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use burst_discovery::{discover, Candidate, Config};
+use burst_discovery::{discover, Candidate, Config, DiscoveryError};
 use burst_runtime::{worker_id, ControllerRequest, ControllerResponse, WorkerEvent, WorkerPool};
 use burst_scheduler::Scheduler;
 use serde_json::json;
 
 use crate::{outcome, send, Result, INTERRUPTED};
 
+const READ_AHEAD: usize = 64;
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -59,8 +60,6 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
         Some(Ok(first)) => first,
     };
 
-    // From this point even a partial write to a worker may have started tests.
-    // Never restart pytest or give the same task to a second worker.
     let mut run = Run::new(request.workers)?;
     run.admit(first)?;
     let stream = stream_files(files)?;
@@ -74,14 +73,21 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
         return Ok(outcome::INTERRUPTED);
     }
     match result {
-        Ok(status) => {
+        Ok(stop) => {
             pool.shutdown(SHUTDOWN_TIMEOUT)?;
-            Ok(status)
+            match stop {
+                Stop::Complete => Ok(run.status),
+                Stop::Fallback(reason) => fallback(out, reason),
+            }
         }
         Err(error) => {
             run.scheduler.cancel();
+            // cancel preserves the first runtime error, which we're already
+            // forwarding to pytest. Only log a separate cleanup failure.
             if let Err(cleanup) = pool.cancel(CANCEL_GRACE) {
-                eprintln!("burst: worker cleanup failed: {cleanup}");
+                if !error.is::<burst_runtime::RuntimeError>() {
+                    eprintln!("burst: worker cleanup failed: {cleanup}");
+                }
             }
             Err(error)
         }
@@ -91,17 +97,15 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
 // Traversing an unrelated directory must not hold up a worker that is ready
 // for a file we already have. A bounded channel limits read-ahead. An explicit
 // end marker distinguishes a finished traversal from a lost producer.
-type FileStream = Receiver<ResultFile>;
-type ResultFile = std::result::Result<Option<Candidate>, String>;
+type FileStream = Receiver<std::result::Result<Option<Candidate>, DiscoveryError>>;
 
 fn stream_files(files: burst_discovery::Discovery<'static>) -> Result<FileStream> {
-    let (tx, rx) = mpsc::sync_channel(64);
+    let (tx, rx) = mpsc::sync_channel(READ_AHEAD);
     thread::Builder::new()
         .name("discovery".into())
         .spawn(move || {
             for candidate in files {
-                let item = candidate.map(Some).map_err(|err| err.to_string());
-                if tx.send(item).is_err() {
+                if tx.send(candidate.map(Some)).is_err() {
                     return;
                 }
             }
@@ -110,12 +114,18 @@ fn stream_files(files: burst_discovery::Discovery<'static>) -> Result<FileStream
     Ok(rx)
 }
 
+enum Stop {
+    Complete,
+    Fallback(DiscoveryError),
+}
+
 struct Run {
     scheduler: Scheduler,
     queued: HashMap<u64, Candidate>,
     next_id: u64,
     idle: VecDeque<usize>,
     running: HashMap<u64, Instant>,
+    dispatched: bool,
     status: i32,
     trace: bool,
 }
@@ -128,6 +138,7 @@ impl Run {
             next_id: 0,
             idle: VecDeque::new(),
             running: HashMap::new(),
+            dispatched: false,
             status: outcome::NO_TESTS,
             trace: env::var_os("PYTEST_BURST_TRACE").is_some_and(|value| value == "1"),
         })
@@ -171,6 +182,9 @@ impl Run {
                 }
             }
             self.running.insert(id, Instant::now());
+            // Even a partial write can start tests. Never request fallback
+            // after the first dispatch, including when earlier files were empty.
+            self.dispatched = true;
             pool.dispatch(worker, id, path.clone())?;
         }
         Ok(())
@@ -211,23 +225,24 @@ impl Run {
         pool: &mut WorkerPool,
         stream: FileStream,
         out: &mut impl Write,
-    ) -> Result<i32> {
+    ) -> Result<Stop> {
         let mut eof = false;
         loop {
             if INTERRUPTED.load(Ordering::Relaxed) {
-                return Ok(outcome::INTERRUPTED);
+                return Ok(Stop::Complete);
             }
             // A collection or usage error stops dispatch. Drain already
             // running files so their reports and fixture teardown survive.
             if matches!(self.status, 2..=4) {
                 if self.running.is_empty() {
-                    return Ok(self.status);
+                    return Ok(Stop::Complete);
                 }
             } else {
-                while !eof && self.queued.len() < 64 {
+                while !eof && self.queued.len() < READ_AHEAD {
                     match stream.try_recv() {
                         Ok(Ok(Some(file))) => self.admit(file)?,
                         Ok(Ok(None)) => eof = true,
+                        Ok(Err(error)) if !self.dispatched => return Ok(Stop::Fallback(error)),
                         Ok(Err(error)) => return Err(error.into()),
                         Err(TryRecvError::Empty) => break,
                         Err(TryRecvError::Disconnected) => return Err("discovery aborted".into()),
@@ -235,7 +250,7 @@ impl Run {
                 }
                 self.dispatch(pool)?;
                 if eof && self.scheduler.is_complete() {
-                    return Ok(self.status);
+                    return Ok(Stop::Complete);
                 }
             }
 
