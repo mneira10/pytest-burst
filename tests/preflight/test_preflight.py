@@ -234,6 +234,12 @@ def test_registered_collection_extensions(tmp_path, source, risk):
     assert risk in decide(tmp_path)
 
 
+def test_builtin_terminal_progress_allows_parallel_dispatch(tmp_path):
+    pytest.importorskip("_pytest.terminalprogress")
+    # Exercise the Windows default on other platforms too.
+    assert decide(tmp_path, "-p", "terminalprogress") is None
+
+
 def test_unknown_plugin_even_without_a_collection_hook(tmp_path):
     write(
         tmp_path / "pytest_burst_extra.py", "def pytest_report_header(): return 'extra'"

@@ -23,6 +23,8 @@ from _pytest.main import _in_venv
 _TRUSTED_MODULES = {
     "pytest_burst.plugin",
     "_pytest.config",
+    # Pytest's terminal reporter loads this on Windows outside default_plugins.
+    "_pytest.terminalprogress",
     *(f"_pytest.{name}" for name in default_plugins),
 }
 _PER_TEST_HOOKS = {"pytest_generate_tests", "pytest_make_parametrize_id"}
