@@ -150,3 +150,35 @@ def test_pytest_rejects_ancestor_before_cleanup(tmp_path, runner):
     result.check(4, [])
     assert "basetemp must not be empty" in result.output
     assert (tmp_path / "suite/conftest.py").is_file()
+
+
+@pytest.mark.parametrize("runner", BURST)
+def test_strict_warnings_keep_rewrites_and_user_errors(tmp_path, runner):
+    files = {
+        "pytest.ini": "[pytest]\nfilterwarnings = error\n",
+        "test_rewrite.py": """
+            from probe import record
+
+            def test_assertion(request):
+                record(request)
+                value = []
+                assert value
+        """,
+        "test_warning.py": """
+            import warnings
+            from probe import record
+
+            def test_warning(request):
+                record(request)
+                warnings.warn("strict user warning")
+        """,
+    }
+    result = run(tmp_path / "suite", runner, files, "--basetemp=../temp", "--tb=short")
+    result.check(
+        1, ["test_rewrite.py::test_assertion", "test_warning.py::test_warning"]
+    )
+    assert all(event.worker for event in result.events)
+    assert "2 failed" in result.output
+    assert "assert []" in result.output
+    assert "UserWarning: strict user warning" in result.output
+    assert "PytestAssertRewriteWarning" not in result.output
