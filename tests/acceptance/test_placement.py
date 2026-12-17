@@ -50,10 +50,17 @@ def test_placement_honors_controller_exclusions(tmp_path, mode):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_explicit_files_preserve_full_ordered_collection(tmp_path, mode):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_explicit_files_preserve_full_ordered_collection(tmp_path, mode, mixed):
     # A cached root report must still lead to both subdirectories, even
     # after pytest requested a fresh report for a file in the root.
-    paths = ["test_top.py", "pkg/test_z.py", "sub/test_b.py", "pkg/manual.py"]
+    paths = [
+        "test_first.py",
+        "test_top.py",
+        "pkg/test_z.py",
+        "sub/test_b.py",
+        "pkg/manual.py",
+    ]
     expected = [f"{p}::test_ok" for p in paths]
     source = """
         from probe import record
@@ -69,6 +76,15 @@ def test_explicit_files_preserve_full_ordered_collection(tmp_path, mode):
                 items.pop(1)
         """,
     }
+    if mixed:
+        # A leading node ID needs a report before the first bare file.
+        # Later the same root report serves a node ID and a whole directory.
+        paths = [expected[0], "test_top.py", expected[2], "sub", "pkg/manual.py"]
+        files["pkg/test_z.py"] = """
+            from probe import record
+            def test_ok(request): record(request)
+            def test_unselected(): assert False
+        """
     result = run(tmp_path, "native", files, f"--dist={mode}", "--ignore=pkg", *paths)
     expected.pop(1)
     result.check(0, expected)
