@@ -198,6 +198,31 @@ def test_ignored_directories_and_blocked_plugins(tmp_path):
     assert decide(tmp_path, *blocked, "--ignore=test_doc.txt") is None
 
 
+def test_doctest_candidates_follow_platform_case_rules(tmp_path):
+    write(tmp_path / "test_notes.TXT", "")
+    write(tmp_path / "notes.txt", "")
+    reason = decide(tmp_path)
+    if os.name == "nt":
+        assert "doctest" in reason
+    else:
+        assert reason is None
+
+    write(tmp_path / "test.txt", "")
+    assert "test.txt" in decide(tmp_path, "--ignore=test_notes.TXT")
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or sys.getfilesystemencoding() != "utf-8",
+    reason="requires UTF-8 decoding of byte filenames",
+)
+def test_invalid_utf8_in_unrelated_file_still_requires_fallback(tmp_path):
+    try:
+        (tmp_path / os.fsdecode(b"data_\xff.json")).touch()
+    except OSError as error:
+        pytest.skip(f"cannot create a non-UTF-8 filename: {error}")
+    assert "cannot inspect collection paths" in decide(tmp_path)
+
+
 def test_virtual_environment_markers_are_checked_per_directory(tmp_path):
     for parent, marker in (("one", "pyvenv.cfg"), ("two", "conda-meta/history")):
         directory = tmp_path / parent / "pkg"
@@ -235,6 +260,20 @@ def test_nested_duplicate_imports_respect_file_ignores(tmp_path):
     assert "import collision" in decide(tmp_path)
     assert decide(tmp_path, "--ignore=one/pkg/test_same.py") is None
     assert decide(tmp_path, "--import-mode=importlib") is None
+
+
+def test_repeated_helpers_can_be_selected_by_custom_patterns(tmp_path):
+    for parent in ("one", "two"):
+        write(tmp_path / parent / "__init__.py", "")
+        write(tmp_path / parent / "models.py", "raise AssertionError")
+    assert decide(tmp_path) is None
+    assert "import collision for models.py" in decide(
+        tmp_path, "-o", "python_files=model?.py"
+    )
+    assert decide(tmp_path, "-o", "python_files=one/models.py") is None
+    args = ("-o", "python_files=*/models.py")
+    assert "import collision for models.py" in decide(tmp_path, *args)
+    assert decide(tmp_path, *args, "--ignore-glob=one/*.py") is None
 
 
 def test_recursive_symlinks_fail_closed(tmp_path):

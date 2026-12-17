@@ -214,12 +214,9 @@ def _import_collision(
 ) -> bool:
     """Separate workers can hide pytest's import-file-mismatch error.
 
-    Keep one parent reference per basename. Only check patterns and ignores
-    on repeats. None means selection is certain, including explicit files.
+    Check both paths for a repeated basename. None means selection is
+    certain, including explicit files.
     """
-    if name not in names:
-        names[name] = parent
-        return False
 
     def selected(directory: str) -> bool:
         path = Path(directory, name)
@@ -252,6 +249,9 @@ def _directory_reason(
 ) -> str | None:
     """Check selected trees once. Leave ordinary file matching to Rust."""
     manager = config.pluginmanager
+    check_conftest = not config.option.noconftest
+    check_imports = config.option.importmode != "importlib"
+    python_files = config.getini("python_files")
     patterns = config.getini("norecursedirs")
     # _plugin_reason ruled out conftest ignores. Without command-line ignores
     # or path patterns, pytest's fnmatch_ex only needs the entry name.
@@ -262,6 +262,12 @@ def _directory_reason(
     @lru_cache
     def excluded_name(name: str) -> bool:
         return name == "__pycache__" or any(fnmatch(name, p) for p in patterns)
+
+    @lru_cache
+    def possible_test(name: str) -> bool:
+        # Rule out repeated helpers like __init__.py by basename alone.
+        # Leave path patterns and per-file ignores to _import_collision.
+        return any("/" in p or os.sep in p or fnmatch(name, p) for p in python_files)
 
     while pending:
         directory = pending.pop()
@@ -277,18 +283,19 @@ def _directory_reason(
                 # File ignores don't prevent loading a directory's conftest.
                 if (
                     not is_dir
-                    and not config.option.noconftest
+                    and check_conftest
                     and name.casefold() == "conftest.py"
                     and not manager.hasplugin(entry.path)
                 ):
                     return f"unloaded conftest {entry.path}"
                 python_file = not is_dir and name.endswith(".py")
-                if (
-                    python_file
-                    and config.option.importmode != "importlib"
-                    and _import_collision(config, names, directory, name)
-                ):
-                    return f"possible import collision for {name}"
+                if python_file and check_imports:
+                    if name not in names:
+                        names[name] = directory
+                    elif possible_test(name) and _import_collision(
+                        config, names, directory, name
+                    ):
+                        return f"possible import collision for {name}"
                 link = _is_link(entry) and (
                     is_dir or python_file or not entry.is_file()
                 )
@@ -298,8 +305,12 @@ def _directory_reason(
                     or "::" in name
                     or (name.startswith("..") and name.lstrip(".") == "py")
                 )
-                if not (is_dir or link or ambiguous or fnmatch(name, "test*.txt")):
-                    continue
+                if not (is_dir or link or ambiguous):
+                    # fnmatch folds case on Windows, including the .txt suffix.
+                    if python_file or (os.name != "nt" and not name.endswith(".txt")):
+                        continue
+                    if not fnmatch(name, "test*.txt"):
+                        continue
                 # DirEntry already identified directories. Ask pytest about
                 # every potential exclusion or hazard, never invoke hooks.
                 needs_check = (
