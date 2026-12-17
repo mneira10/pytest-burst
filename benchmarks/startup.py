@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import statistics
@@ -24,8 +25,7 @@ NO_BYTECODE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
 def build(destination):
     """Freeze both halves of the current checkout, including local edits."""
-    target = ROOT / "target"
-    subprocess.run(
+    cargo = subprocess.run(
         [
             "cargo",
             "build",
@@ -33,14 +33,26 @@ def build(destination):
             "--locked",
             "--bin",
             "burst",
-            "--target-dir",
-            str(target),
+            "--message-format=json-render-diagnostics",
         ],
         cwd=ROOT,
         check=True,
+        stdout=subprocess.PIPE,
     )
+    # A configured build target can leave an older target/release/burst in
+    # place. Only benchmark the executable Cargo reports for this invocation.
+    messages = (json.loads(line) for line in cargo.stdout.splitlines())
+    binaries = [
+        m["executable"]
+        for m in messages
+        if m["reason"] == "compiler-artifact"
+        and m["target"]["name"] == "burst"
+        and m.get("executable")
+    ]
+    if len(binaries) != 1:
+        raise ValueError("expected one Burst executable from Cargo")
     destination.mkdir()
-    shutil.copy2(target / "release" / BINARY, destination)
+    shutil.copy2(binaries[0], destination / BINARY)
     shutil.copytree(
         ROOT / "python" / "pytest_burst",
         destination / "pytest_burst",

@@ -6,6 +6,39 @@ import pytest
 import startup
 
 
+def test_build_uses_the_reported_executable(tmp_path, monkeypatch):
+    package = tmp_path / "python" / "pytest_burst"
+    package.mkdir(parents=True)
+    (package / "plugin.py").touch()
+    stale = tmp_path / "target" / "release" / startup.BINARY
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+    binary = tmp_path / "other-target" / startup.BINARY
+    binary.parent.mkdir()
+    binary.write_bytes(b"current")
+    messages = [
+        {
+            "reason": "compiler-artifact",
+            "target": {"name": "burst"},
+            "executable": str(binary),
+        },
+        {"reason": "build-finished", "success": True},
+    ]
+    monkeypatch.setattr(startup, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        startup.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            stdout="\n".join(map(json.dumps, messages)).encode()
+        ),
+    )
+    startup.build(tmp_path / "saved")
+    assert (tmp_path / "saved" / startup.BINARY).read_bytes() == b"current"
+    messages.pop(0)
+    with pytest.raises(ValueError, match="one Burst executable"):
+        startup.build(tmp_path / "missing")
+
+
 def test_score_rewards_starting_every_shard():
     row = {
         "controller_session_ns": 20,
