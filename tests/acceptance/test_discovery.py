@@ -286,7 +286,8 @@ def test_file_ignores_cannot_hide_collection_hooks(tmp_path, location):
                     items[:] = [item for item in items if "spec_b" in item.nodeid]
         """,
     }
-    result = compare(tmp_path, files, f"--ignore={location}", fallback="conftest.py")
+    fallback = None if location == "conftest.py" else "unloaded conftest"
+    result = compare(tmp_path, files, f"--ignore={location}", fallback=fallback)
     result.check_calls(["build/nested/spec_b.py::test_item"])
 
 

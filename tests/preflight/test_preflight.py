@@ -374,7 +374,49 @@ def test_ambiguous_selectors_are_rejected_in_preflight(tmp_path, first, second):
 )
 def test_registered_collection_extensions(tmp_path, source, risk):
     write(tmp_path / "conftest.py", source)
-    assert risk in decide(tmp_path)
+    assert risk in decide(tmp_path, "--dist=worksteal")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def pytest_collection_modifyitems(config, items): print(config.option.verbose)",
+        "def pytest_collection_modifyitems(config, items): items[:config.getoption('verbose')] = []",
+        "import pytest as config\ndef pytest_collection_modifyitems(items): config.hook.pytest_deselected(items=items)",
+        "import os\ndef pytest_collection_modifyitems(items): items.sort(key=lambda i: os.getenv(i.name))",
+        "def helper(): pass\ndef pytest_collection_modifyitems(items): helper()",
+        "seen = None\ndef pytest_collection_modifyitems(items):\n    global seen\n    seen = items",
+        "def pytest_collection_modifyitems(items): items[0]._nodeid = 'changed'",
+        "def len(items): return 1\ndef pytest_collection_modifyitems(items): items.pop(len(items))",
+        "import pytest\n@pytest.hookimpl(wrapper=True)\ndef pytest_collection_modifyitems(items): yield",
+        "if True:\n    def pytest_collection_modifyitems(items): items.clear()",
+    ],
+    ids=[
+        "print",
+        "options",
+        "global-config",
+        "environment",
+        "helper",
+        "global",
+        "nodeid",
+        "shadow",
+        "wrapper",
+        "conditional",
+    ],
+)
+def test_modifyitems_outside_the_automatic_subset(tmp_path, source):
+    write(tmp_path / "conftest.py", source)
+    assert "pytest_collection_modifyitems" in decide(tmp_path, "--dist=worksteal")
+
+
+def test_automatic_placement_requires_one_project_hook_and_never_runs_it(tmp_path):
+    hook = "def pytest_collection_modifyitems(items): assert False"
+    write(tmp_path / "conftest.py", hook)
+    write(tmp_path / "test_a.py", "raise AssertionError('early import')")
+    assert decide(tmp_path, "--dist=worksteal") is None
+    write(tmp_path / "tests/conftest.py", hook)
+    assert "pytest_collection_modifyitems" in decide(tmp_path, "--dist=worksteal")
+    assert decide(tmp_path, "--dist=loadscope") is None
 
 
 def test_builtin_terminal_progress_allows_parallel_dispatch(tmp_path):

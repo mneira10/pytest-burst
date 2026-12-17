@@ -239,11 +239,7 @@ def test_grouped_hook_sees_complete_ordered_selection(tmp_path, mode):
         trace=True,
     )
     result.check(0, [BLUE, second, RED])
+    result.check_workers()
+    assert "falling back" not in result.output
     if mode == "worksteal":
-        assert "falling back" in result.output
-        assert "--dist=loadfile" in result.output
-        assert "burst: gw" not in result.output
-        assert all(e.worker is None for e in result.events)
-    else:
-        result.check_workers()
-        assert "falling back" not in result.output
+        assert "switching from --dist=worksteal to --dist=loadfile" in result.output

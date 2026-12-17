@@ -23,6 +23,7 @@ import pytest
 from _pytest.config import default_plugins
 from _pytest.main import pytest_ignore_collect
 from _pytest.python import path_matches_patterns
+from pluggy import HookImpl
 
 from ._plugins import WORKER_PLUGINS, plugin_reason
 
@@ -64,13 +65,19 @@ _FULL_RUN_OPTIONS = (
 )
 
 
+def _project_modifyitems(config: pytest.Config) -> list[HookImpl]:
+    manager = config.pluginmanager
+    return [
+        impl
+        for impl in manager.hook.pytest_collection_modifyitems.get_hookimpls()
+        if isinstance(impl.plugin, ModuleType)
+        and impl.plugin in manager._conftest_plugins
+    ]
+
+
 def _plugin_reason(config: pytest.Config) -> str | None:
     manager = config.pluginmanager
-    placement = config.getoption("dist", default=None) in (
-        "loadfile",
-        "loadscope",
-        "loadgroup",
-    )
+    dist = config.getoption("dist", default=None)
     for name, plugin in manager.list_name_plugin():
         if plugin is None:  # Blocked with -p no:...
             continue
@@ -85,11 +92,17 @@ def _plugin_reason(config: pytest.Config) -> str | None:
                 # Placement workers see the entire selection and agree on
                 # final node IDs and keys, including marks added by this hook.
                 if hook.name == "pytest_collection_modifyitems":
-                    if placement:
+                    if dist in ("loadfile", "loadscope", "loadgroup"):
                         continue
+                    if dist == "worksteal":
+                        from ._collection import supports_modifyitems
+
+                        hooks = _project_modifyitems(config)
+                        if len(hooks) == 1 and supports_modifyitems(hooks[0]):
+                            continue
                     return (
-                        f"{name} implements {hook.name} "
-                        "(use --dist=loadfile for full collection on workers)"
+                        f"{name} implements {hook.name} outside the automatic subset "
+                        "(use --dist=loadfile only if safe to repeat on each worker)"
                     )
                 if hook.name not in _PER_TEST_HOOKS:
                     return f"{name} implements {hook.name}"
@@ -189,8 +202,11 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
         return "ambiguous worker conftests from testpaths"
     anchors = [Path(os.path.abspath(p)) for p in testpaths if Path(p).exists()]
     manager = config.pluginmanager
+    # An explicitly selected directory can load a test*/conftest.py that
+    # --ignore later prunes. All workers could agree while missing its hook.
+    required = {Path(impl.plugin_name) for impl in _project_modifyitems(config)}
     for anchor in anchors or [cwd]:
-        if anchor in paths:  # Already checked the same initial conftests.
+        if anchor in paths and not required:
             continue
         # Pytest also loads conftests immediately below test* directories
         # before applying ignores. Never import an unseen one to check it.
@@ -203,12 +219,15 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
             parent / "conftest.py" for parent in (anchor, *anchor.parents)
         )
         for path in candidates:
+            required.discard(path)
             if (
                 manager._is_in_confcutdir(path.parent)
                 and not manager.hasplugin(str(path))
                 and path.is_file()
             ):
                 return f"unloaded worker conftest {path}"
+    if required:
+        return f"worker startup may omit collection hook in {min(required)}"
     return None
 
 
@@ -437,6 +456,13 @@ def _target_reason(config: pytest.Config) -> str | None:
     return _worker_conftest_reason(config, paths) or _directory_reason(
         config, directories, names
     )
+
+
+def full_collection_reason(config: pytest.Config) -> str | None:
+    """Explain why an approved worksteal run needs full worker collection."""
+    if hooks := _project_modifyitems(config):
+        return f"{hooks[0].plugin_name} implements pytest_collection_modifyitems"
+    return None
 
 
 def fallback_reason(config: pytest.Config) -> str | None:

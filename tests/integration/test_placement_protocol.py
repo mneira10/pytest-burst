@@ -36,7 +36,7 @@ for line in sys.stdin:
     else:
         with open("dispatched", "a") as out:
             print(json.dumps(cmd), file=out)
-        send("collected", task_id=task, nodeids=[] if fault == "wrong" else ["a", "b"])
+        send("collected", task_id=task, nodeids=[] if fault == "wrong" else ["a", "b", "c"])
         send("done", task_id=task, exitstatus=0)
 """
 
@@ -85,7 +85,7 @@ def test_fail_closed(tmp_path, fault, message):
     log = tmp_path / "dispatched"
     if fault in ("wrong", "missing"):
         (unit,) = [json.loads(line) for line in log.read_text().splitlines()]
-        assert unit["indices"] == [0, 1]
-        assert unit["next_index"] == 2
+        assert unit["indices"] == [0, 1, 2]
+        assert unit["next_index"] is None
     else:
         assert not log.exists()

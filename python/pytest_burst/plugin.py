@@ -177,12 +177,20 @@ def pytest_collection(session: pytest.Session) -> bool | None:
     if options.dist == "no":
         options.dist = "worksteal"
 
-    from .preflight import fallback_reason
+    from .preflight import fallback_reason, full_collection_reason
 
     reason = fallback_reason(config) or _unsupported(config)
     if reason:
         _fallback(config, reason)
         return None
+
+    if options.dist == "worksteal" and (reason := full_collection_reason(config)):
+        options.dist = "loadfile"
+        print(
+            "pytest-burst: switching from --dist=worksteal to --dist=loadfile "
+            f"for full collection ({reason})",
+            file=sys.stderr,
+        )
 
     # Suppress collection only in the controller. Workers will report the
     # selected items incrementally during the runtest loop.
