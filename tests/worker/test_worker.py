@@ -1,0 +1,562 @@
+"""Drive the real worker over pipes, without requiring the Rust controller."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from textwrap import dedent
+from threading import Timer
+
+import pytest
+
+WORKER = [sys.executable, "-m", "pytest_burst.worker"]
+SOURCE = Path(__file__).resolve().parents[2] / "python"
+INIT = {"type": "init", "args": []}
+SHUTDOWN = {"type": "shutdown"}
+
+
+def environment():
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")
+    }
+    env.update(
+        PYTHONPATH=str(SOURCE),
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        PYTEST_XDIST_WORKER="gw3",
+        PYTEST_XDIST_WORKER_COUNT="4",
+        PYTEST_XDIST_TESTRUNUID="some-run-id",
+        PYTEST_ADDOPTS="-n auto --dist=worksteal",
+    )
+    return env
+
+
+def write(path, source):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dedent(source), encoding="utf-8")
+
+
+def run_worker(directory, commands, *, fatal=False):
+    result = subprocess.run(
+        WORKER,
+        cwd=directory,
+        env=environment(),
+        input="".join(json.dumps(command) + "\n" for command in commands),
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    if fatal:
+        assert result.returncode != 0
+        assert events[-1]["type"] == "error", result.stderr
+        assert events[-1]["message"]
+    else:
+        assert result.returncode == 0, result.stderr
+        assert events[0] == {"type": "ready"}
+        if len(commands) > 2:
+            assert events[-1]["type"] == "done"
+    return events, result.stderr
+
+
+def task(task_id, path):
+    return {"type": "run", "task_id": task_id, "path": path}
+
+
+def test_idle_shutdown_never_collects(tmp_path):
+    write(tmp_path / "test_never.py", 'from pathlib import Path\nPath("seen").touch()')
+    events, _ = run_worker(tmp_path, [INIT, SHUTDOWN])
+    assert events == [{"type": "ready"}]
+    assert not (tmp_path / "seen").exists()
+
+
+def test_live_assignments_share_session_until_shutdown(tmp_path):
+    write(
+        tmp_path / "conftest.py",
+        """
+        from pathlib import Path
+
+        def pytest_sessionstart(session):
+            Path("trace").write_text("start\\n")
+
+        def pytest_sessionfinish(session, exitstatus):
+            with open("trace", "a") as f:
+                print("finish", exitstatus, session.testscollected, file=f)
+    """,
+    )
+    write(
+        tmp_path / "tests/conftest.py",
+        """
+        import pytest
+
+        def record(text):
+            with open("trace", "a") as f:
+                print(text, file=f)
+
+        @pytest.fixture(scope="session")
+        def shared():
+            record("open")
+            yield []
+            record("close")
+
+        @pytest.fixture(scope="module", autouse=True)
+        def module_cleanup(request):
+            yield
+            record("end " + request.node.name)
+    """,
+    )
+    write(
+        tmp_path / "tests/test_a.py",
+        """
+        def test_a(shared):
+            assert not shared
+            shared.append(42)
+    """,
+    )
+    write(
+        tmp_path / "tests/test_b.py",
+        """
+        from pathlib import Path
+        Path("imported_b").touch()
+        def test_b(shared):
+            assert shared == [42]
+    """,
+    )
+    write(
+        tmp_path / "test_other/conftest.py",
+        """
+        import pytest
+        @pytest.fixture
+        def other():
+            return 123
+    """,
+    )
+    write(tmp_path / "test_other/test_c.py", "def test_c(other): assert other == 123")
+    trace = tmp_path / "trace"
+    with (
+        (tmp_path / "diagnostics").open("w") as diagnostics,
+        subprocess.Popen(
+            WORKER,
+            cwd=tmp_path,
+            env=environment(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=diagnostics,
+            encoding="utf-8",
+        ) as process,
+    ):
+        # A worker waiting for the next command before flushing ready/done
+        # would deadlock a real controller.
+        timeout = Timer(30, process.kill)
+        timeout.start()
+        try:
+
+            def send(command):
+                print(json.dumps(command), file=process.stdin, flush=True)
+
+            def receive():
+                line = process.stdout.readline()
+                assert line, (tmp_path / "diagnostics").read_text()
+                return json.loads(line)
+
+            send(INIT)
+            assert receive() == {"type": "ready"}
+            assert trace.read_text() == "start\n"
+            for index, path in enumerate(
+                ["tests/test_a.py", "tests/test_b.py", "test_other/test_c.py"]
+            ):
+                send(task(index, path))
+                assert receive() == {
+                    "type": "collected",
+                    "task_id": index,
+                    "nodeids": [f"{path}::{Path(path).stem}"],
+                }
+                for phase in ("setup", "call", "teardown"):
+                    event = receive()
+                    assert event["task_id"] == index
+                    assert event["type"] == "report"
+                    assert event["item_index"] == 0
+                    assert event["data"]["when"] == phase
+                    assert event["data"]["outcome"] == "passed", event
+                assert receive() == {"type": "done", "task_id": index, "exitstatus": 0}
+                assert "close" not in trace.read_text()
+                if index == 0:
+                    assert not (tmp_path / "imported_b").exists()
+                    assert trace.read_text().endswith("end test_a.py\n")
+            send(SHUTDOWN)
+            assert process.stdout.read() == ""
+            assert process.wait(timeout=10) == 0
+        finally:
+            timeout.cancel()
+            if process.poll() is None:
+                process.kill()
+    lines = trace.read_text().splitlines()
+    assert lines[:4] == ["start", "open", "end test_a.py", "end test_b.py"]
+    assert sorted(lines[4:]) == ["close", "finish 0 3"]
+
+
+def test_hooks_generation_filters_and_node_selector(tmp_path):
+    write(
+        tmp_path / "pytest.ini",
+        """
+        [pytest]
+        markers = chosen
+    """,
+    )
+    write(
+        tmp_path / "conftest.py",
+        """
+        def pytest_generate_tests(metafunc):
+            if "number" in metafunc.fixturenames:
+                metafunc.parametrize("number", [1, 2, 3], ids=["one", "two", "three"])
+
+        def pytest_collection_modifyitems(items):
+            items.reverse()
+
+        def pytest_runtest_setup(item):
+            item.user_properties.append(("seen", item.name))
+    """,
+    )
+    write(
+        tmp_path / "test_generated.py",
+        """
+        import pytest
+        @pytest.mark.chosen
+        def test_generated(number):
+            assert number in (1, 3)
+        def test_wrong_mark():
+            assert False
+    """,
+    )
+    write(
+        tmp_path / "test_direct.py",
+        """
+        import pytest
+        @pytest.mark.chosen
+        class TestDirect:
+            def test_exact(self, number):
+                assert number == 3
+    """,
+    )
+    direct = "test_direct.py::TestDirect::test_exact[three]"
+    events, _ = run_worker(
+        tmp_path,
+        [
+            {
+                "type": "init",
+                "args": ["--strict-markers", "-m", "chosen", "-k", "not two"],
+            },
+            task(5, "test_generated.py"),
+            task(8, direct),
+            SHUTDOWN,
+        ],
+    )
+    assert [e["nodeids"] for e in events if e["type"] == "collected"] == [
+        [
+            "test_generated.py::test_generated[three]",
+            "test_generated.py::test_generated[one]",
+        ],
+        [direct],
+    ]
+    calls = [e for e in events if e.get("data", {}).get("when") == "call"]
+    assert [(e["task_id"], e["item_index"]) for e in calls] == [(5, 0), (5, 1), (8, 0)]
+    assert all(e["data"]["outcome"] == "passed" for e in calls)
+    assert calls[-1]["data"]["user_properties"] == [["seen", "test_exact[three]"]]
+
+
+def test_repeated_node_ids_have_distinct_report_indexes(tmp_path):
+    write(
+        tmp_path / "conftest.py",
+        "def pytest_collection_modifyitems(items): items.append(items[0])",
+    )
+    write(tmp_path / "test_twice.py", "def test_twice(): pass")
+    events, _ = run_worker(tmp_path, [INIT, task(1, "test_twice.py"), SHUTDOWN])
+    assert events[1]["nodeids"] == ["test_twice.py::test_twice"] * 2
+    assert [e["item_index"] for e in events[2:-1]] == [0, 0, 0, 1, 1, 1]
+    assert events[-1]["exitstatus"] == 0
+
+
+def test_collect_only_does_not_execute(tmp_path):
+    write(tmp_path / "test_selected.py", "def test_selected(): assert False")
+    events, _ = run_worker(
+        tmp_path,
+        [
+            {"type": "init", "args": ["--collect-only"]},
+            task(1, "test_selected.py"),
+            SHUTDOWN,
+        ],
+    )
+    assert events[1:] == [
+        {
+            "type": "collected",
+            "task_id": 1,
+            "nodeids": ["test_selected.py::test_selected"],
+        },
+        {"type": "done", "task_id": 1, "exitstatus": 0},
+    ]
+
+
+def test_pytest_report_round_trip_and_task_local_status(tmp_path, pytestconfig):
+    write(
+        tmp_path / "test_outcomes.py",
+        """
+        import os
+        import pytest
+
+        @pytest.fixture
+        def broken():
+            raise ValueError("bad setup")
+
+        @pytest.fixture
+        def cleanup():
+            yield
+            pytest.fail("bad teardown")
+
+        def test_failure():
+            print("captured text")
+            os.write(2, b"stderr text")
+            assert 23 == 7
+
+        @pytest.mark.skip(reason="unavailable")
+        def test_skip():
+            assert False
+
+        @pytest.mark.xfail(reason="known")
+        def test_expected():
+            assert False
+
+        def test_setup(broken):
+            assert False
+
+        def test_teardown(cleanup):
+            pass
+    """,
+    )
+    write(tmp_path / "test_good.py", "def test_good(): pass")
+    events, stderr = run_worker(
+        tmp_path,
+        [
+            INIT,
+            task(0, "test_outcomes.py"),
+            task(1, "test_good.py"),
+            SHUTDOWN,
+        ],
+    )
+    assert [e["exitstatus"] for e in events if e["type"] == "done"] == [1, 0]
+    assert "captured text" not in stderr
+    reports = [
+        pytestconfig.hook.pytest_report_from_serializable(
+            config=pytestconfig, data=e["data"]
+        )
+        for e in events
+        if e["type"] == "report" and e["task_id"] == 0
+    ]
+    assert all(isinstance(r, pytest.TestReport) for r in reports)
+    assert [(r.when, r.outcome) for r in reports] == [
+        ("setup", "passed"),
+        ("call", "failed"),
+        ("teardown", "passed"),
+        ("setup", "skipped"),
+        ("teardown", "passed"),
+        ("setup", "passed"),
+        ("call", "skipped"),
+        ("teardown", "passed"),
+        ("setup", "failed"),
+        ("teardown", "passed"),
+        ("setup", "passed"),
+        ("call", "passed"),
+        ("teardown", "failed"),
+    ]
+    assert reports[1].capstdout == "captured text\n"
+    assert reports[1].capstderr == "stderr text"
+    assert "assert 23 == 7" in reports[1].longreprtext
+    assert "unavailable" in reports[3].longreprtext
+    assert reports[6].wasxfail == "known"
+    assert "bad setup" in reports[8].longreprtext
+    assert "bad teardown" in reports[-1].longreprtext
+
+
+def test_collection_errors_skips_and_empty_tasks(tmp_path, pytestconfig):
+    write(tmp_path / "test_error.py", 'raise ValueError("during import")')
+    write(
+        tmp_path / "test_skip.py",
+        'import pytest; pytest.skip("skip file", allow_module_level=True)',
+    )
+    write(tmp_path / "test_empty.py", "def helper(): pass")
+    write(tmp_path / "test_good.py", "def test_good(): pass")
+    events, stderr = run_worker(
+        tmp_path,
+        [
+            INIT,
+            task(1, "test_error.py"),
+            task(2, "test_skip.py"),
+            task(3, "test_empty.py"),
+            task(4, "test_good.py::test_missing"),
+            task(5, "test_good.py"),
+            SHUTDOWN,
+        ],
+    )
+    assert [e["exitstatus"] for e in events if e["type"] == "done"] == [2, 5, 5, 4, 0]
+    assert "test_missing" in stderr
+    assert [e["nodeids"] for e in events if e["type"] == "collected"] == [
+        [],
+        [],
+        [],
+        [],
+        ["test_good.py::test_good"],
+    ]
+    error, skipped = [
+        pytestconfig.hook.pytest_report_from_serializable(
+            config=pytestconfig, data=e["data"]
+        )
+        for e in events
+        if e["type"] == "collect_report"
+    ]
+    assert isinstance(error, pytest.CollectReport)
+    assert error.failed and "during import" in error.longreprtext
+    assert skipped.skipped and "skip file" in skipped.longreprtext
+
+
+def test_uncaptured_output_and_stdin_are_isolated(tmp_path):
+    write(
+        tmp_path / "test_é.py",
+        """
+        import os
+        import subprocess
+        import sys
+        print("import noise")
+
+        def test_io(pytestconfig):
+            assert os.environ["PYTEST_BURST_WORKER"] == "1"
+            assert pytestconfig.workerinput["workerid"] == "gw3"
+            assert pytestconfig.workerinput["workercount"] == 4
+            assert pytestconfig.workerinput["testrunuid"] == "some-run-id"
+            assert os.read(0, 1) == b""
+            print('{"type":"error","message":"user output"}')
+            os.write(1, b"raw stdout")
+            subprocess.run([sys.executable, "-c", "print('child output')"], check=True)
+    """,
+    )
+    events, stderr = run_worker(
+        tmp_path,
+        [
+            {"type": "init", "args": ["-s"]},
+            task(1, "test_é.py"),
+            SHUTDOWN,
+        ],
+    )
+    assert [e["type"] for e in events] == [
+        "ready",
+        "collected",
+        "report",
+        "report",
+        "report",
+        "done",
+    ]
+    assert events[1]["nodeids"] == ["test_é.py::test_io"]
+    assert events[-1]["exitstatus"] == 0
+    for message in ["import noise", "user output", "raw stdout", "child output"]:
+        assert message in stderr
+
+
+def test_worker_identity_is_available_to_plugins(tmp_path):
+    args = ["-p", "no:xdist", "-p", "no:xdist.looponfail"]
+    if not (SOURCE / "pytest_burst/plugin.py").exists():
+        # Stand in for the shared plugin in a worker-only source checkout.
+        write(
+            tmp_path / "fixture_provider.py",
+            """
+            import pytest
+            @pytest.fixture
+            def worker_id(pytestconfig):
+                return pytestconfig.workerinput["workerid"]
+            @pytest.fixture
+            def testrun_uid(pytestconfig):
+                return pytestconfig.workerinput["testrunuid"]
+            """,
+        )
+        args.extend(["-p", "fixture_provider"])
+    write(
+        tmp_path / "test_identity.py",
+        """
+        import os
+
+        def test_identity(worker_id, testrun_uid, pytestconfig):
+            assert worker_id == os.environ["PYTEST_XDIST_WORKER"] == "gw3"
+            assert testrun_uid == os.environ["PYTEST_XDIST_TESTRUNUID"] == "some-run-id"
+            assert not pytestconfig.pluginmanager.hasplugin("dsession")
+        """,
+    )
+    events, _ = run_worker(
+        tmp_path,
+        [{"type": "init", "args": args}, task(0, "test_identity.py"), SHUTDOWN],
+    )
+    assert events[-1]["exitstatus"] == 0, events
+
+
+def test_failed_session_finalizer_is_fatal_after_done(tmp_path):
+    write(
+        tmp_path / "test_finalizer.py",
+        """
+        import pytest
+        @pytest.fixture(scope="session")
+        def resource():
+            yield
+            raise RuntimeError("late failure")
+        def test_uses(resource): pass
+    """,
+    )
+    events, _ = run_worker(
+        tmp_path, [INIT, task(0, "test_finalizer.py"), SHUTDOWN], fatal=True
+    )
+    assert events[-2] == {"type": "done", "task_id": 0, "exitstatus": 0}
+    assert "late failure" in events[-1]["message"]
+
+
+def test_abort_never_reports_done_or_runs_next_assignment(tmp_path):
+    write(
+        tmp_path / "test_abort.py",
+        'import pytest\ndef test_exit(): pytest.exit("stop", returncode=0)',
+    )
+    write(tmp_path / "test_later.py", 'from pathlib import Path\nPath("later").touch()')
+    events, _ = run_worker(
+        tmp_path,
+        [
+            INIT,
+            task(0, "test_abort.py"),
+            task(1, "test_later.py"),
+            SHUTDOWN,
+        ],
+        fatal=True,
+    )
+    assert not (tmp_path / "later").exists()
+    assert not any(e["type"] == "done" for e in events)
+    assert "stop" in events[-1]["message"]
+
+
+@pytest.mark.parametrize(
+    "commands",
+    [
+        [SHUTDOWN],
+        [{"type": "init", "args": [123]}],
+        [{"type": "init", "args": ["--invalid-option"]}],
+        [INIT],
+        [INIT, task(True, "test_a.py")],
+        [INIT, task(0, ".")],
+        [INIT, task(0, "test_a.py"), task(0, "test_a.py"), SHUTDOWN],
+    ],
+)
+def test_invalid_protocol_fails_closed(tmp_path, commands):
+    write(
+        tmp_path / "test_a.py",
+        """
+        def test_a():
+            with open("runs", "a") as f:
+                f.write("x")
+    """,
+    )
+    run_worker(tmp_path, commands, fatal=True)
+    runs = tmp_path / "runs"
+    assert not runs.exists() or runs.read_text() == "x"
