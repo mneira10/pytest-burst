@@ -4,11 +4,13 @@ use serde_json::Value;
 
 use crate::WorkerEvent;
 
-/// A task either runs directly or pauses after collection for authorization.
-/// In both cases only Collected starts the ordinary report reconciliation.
+/// A checkpoint retains the original report cursor and any earlier failures.
+/// Only a fresh task can start a new selection with Collected.
 pub(crate) struct Task {
     pub id: u64,
     phase: Phase,
+    selection: Option<Selection>,
+    last_checkpoint: Option<usize>,
 }
 
 enum Phase {
@@ -19,7 +21,7 @@ enum Phase {
     Releasing,
     Released,
     Starting(Vec<String>),
-    Running(Selection),
+    Running,
 }
 
 impl Task {
@@ -27,20 +29,29 @@ impl Task {
         Self {
             id,
             phase: Phase::Collecting,
+            selection: None,
+            last_checkpoint: None,
+        }
+    }
+
+    pub fn adaptive(id: u64) -> Self {
+        Self {
+            last_checkpoint: Some(0),
+            ..Self::new(id)
         }
     }
 
     pub fn placement(id: u64) -> Self {
         Self {
-            id,
             phase: Phase::CollectingPlacement,
+            ..Self::new(id)
         }
     }
 
     pub fn preparing(id: u64) -> Self {
         Self {
-            id,
             phase: Phase::Preparing,
+            ..Self::new(id)
         }
     }
 
@@ -48,9 +59,36 @@ impl Task {
         matches!(self.phase, Phase::Prepared | Phase::Released)
     }
 
-    pub fn release(&mut self) -> Result<(), &'static str> {
+    pub fn checkpoint(&self) -> Option<&[String]> {
+        match (&self.phase, &self.selection) {
+            (Phase::Prepared, Some(selection)) => Some(&selection.nodeids),
+            _ => None,
+        }
+    }
+
+    pub fn resume(&mut self, completed: usize) -> Result<(), &'static str> {
+        if self.checkpoint().is_none() || self.last_checkpoint != Some(completed) {
+            return Err("stale checkpoint");
+        }
+        self.phase = Phase::Running;
+        Ok(())
+    }
+
+    pub fn release(&mut self, removed: &[String]) -> Result<(), &'static str> {
         if !matches!(self.phase, Phase::Prepared) {
             return Err("cannot release an unprepared or started batch");
+        }
+        if let Some(selection) = &mut self.selection {
+            // Keep the nextitem already supplied to pytest for teardown.
+            if removed.is_empty()
+                || removed.len() >= selection.nodeids.len() - selection.index
+                || !selection.nodeids.ends_with(removed)
+            {
+                return Err("invalid unstarted suffix");
+            }
+            selection
+                .nodeids
+                .truncate(selection.nodeids.len() - removed.len());
         }
         self.phase = Phase::Releasing;
         Ok(())
@@ -60,7 +98,15 @@ impl Task {
         if !self.paused() {
             return Err("cannot start batch in this phase");
         }
-        self.phase = Phase::Starting(nodeids.to_vec());
+        if let Some(selection) = &self.selection {
+            if !matches!(self.phase, Phase::Released) || selection.nodeids != nodeids {
+                return Err("start differs from retained selection");
+            }
+            self.last_checkpoint = None;
+            self.phase = Phase::Running;
+        } else {
+            self.phase = Phase::Starting(nodeids.to_vec());
+        }
         Ok(())
     }
 
@@ -76,7 +122,8 @@ impl Task {
             // A placement manifest permits collection reports and completion
             // only. Executing an item requires a separate unit assignment.
             (Phase::CollectingPlacement, WorkerEvent::Placement { .. }) => {
-                self.phase = Phase::Running(Selection::new(&[])?);
+                self.selection = Some(Selection::new(&[])?);
+                self.phase = Phase::Running;
             }
             (Phase::CollectingPlacement, _) => {
                 return Err("missing placement acknowledgement".into());
@@ -92,24 +139,35 @@ impl Task {
                 return Err("collection differs from authorized batch".into());
             }
             (Phase::Collecting | Phase::Starting(_), WorkerEvent::Collected { nodeids, .. }) => {
-                self.phase = Phase::Running(Selection::new(nodeids)?);
+                self.selection = Some(Selection::new(nodeids)?);
+                self.phase = Phase::Running;
             }
-            (Phase::Running(_), WorkerEvent::Collected { .. } | WorkerEvent::Placement { .. }) => {
-                return Err("duplicate collected acknowledgement".into());
-            }
-            (Phase::Running(selection), WorkerEvent::CollectReport { data, .. }) => {
-                selection.collect_report(data)?;
-            }
-            (
-                Phase::Running(selection),
-                WorkerEvent::Report {
-                    data, item_index, ..
-                },
-            ) => {
-                selection.report(data, *item_index)?;
-            }
-            (Phase::Running(selection), WorkerEvent::Done { exitstatus, .. }) => {
-                selection.finish(*exitstatus)?;
+            (Phase::Running, event) => {
+                let selection = self.selection.as_mut().ok_or("missing active selection")?;
+                match event {
+                    WorkerEvent::Checkpoint { completed, .. } => {
+                        if self.last_checkpoint.is_none_or(|last| last >= *completed)
+                            || *completed != selection.index
+                            || selection.expected != "setup"
+                            || selection.nodeids.len() - selection.index < 2
+                            || !selection.repeated.is_empty()
+                            || !selection.collectors.is_empty()
+                        {
+                            return Err("invalid batch checkpoint".into());
+                        }
+                        self.last_checkpoint = Some(*completed);
+                        self.phase = Phase::Prepared;
+                    }
+                    WorkerEvent::Collected { .. } | WorkerEvent::Placement { .. } => {
+                        return Err("duplicate collected acknowledgement".into());
+                    }
+                    WorkerEvent::CollectReport { data, .. } => selection.collect_report(data)?,
+                    WorkerEvent::Report {
+                        data, item_index, ..
+                    } => selection.report(data, *item_index)?,
+                    WorkerEvent::Done { exitstatus, .. } => selection.finish(*exitstatus)?,
+                    _ => return Err("unexpected event during execution".into()),
+                }
             }
             (Phase::Collecting | Phase::Starting(_), _) => {
                 return Err("missing collected acknowledgement".into())
@@ -252,4 +310,87 @@ fn report_fields<'a>(data: &'a Value, kind: &str) -> Result<(&'a str, &'a str), 
         return Err(format!("invalid report outcome {outcome:?}"));
     }
     Ok((nodeid, outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn selected() -> Task {
+        let mut task = Task::adaptive(7);
+        task.accept(&WorkerEvent::Collected {
+            task_id: 7,
+            nodeids: ["a", "b", "c", "d"].map(String::from).into(),
+        })
+        .unwrap();
+        task
+    }
+
+    fn report(node: &str, when: &str, outcome: &str) -> WorkerEvent {
+        WorkerEvent::Report {
+            task_id: 7,
+            item_index: None,
+            data: json!({"nodeid": node, "when": when, "outcome": outcome}),
+        }
+    }
+
+    fn checkpoint(completed: usize) -> WorkerEvent {
+        WorkerEvent::Checkpoint {
+            task_id: 7,
+            completed,
+        }
+    }
+
+    #[test]
+    fn checkpoints_require_fresh_progress_and_finished_teardown() {
+        let mut task = selected();
+        assert!(task.accept(&checkpoint(0)).is_err());
+        task.accept(&report("a", "setup", "skipped")).unwrap();
+        assert!(task.accept(&checkpoint(1)).is_err());
+        task.accept(&report("a", "teardown", "passed")).unwrap();
+        assert!(task.accept(&checkpoint(2)).is_err());
+        task.accept(&checkpoint(1)).unwrap();
+        assert!(task.accept(&report("b", "setup", "passed")).is_err());
+        assert!(task.resume(2).is_err());
+        task.resume(1).unwrap();
+        assert!(task.accept(&checkpoint(1)).is_err());
+        assert!(task.release(&["d".into()]).is_err());
+    }
+
+    #[test]
+    fn release_keeps_lookahead_report_cursor_and_failures() {
+        let mut task = selected();
+        task.accept(&report("a", "setup", "failed")).unwrap();
+        task.accept(&report("a", "teardown", "passed")).unwrap();
+        task.accept(&checkpoint(1)).unwrap();
+        assert!(task.release(&["b".into(), "c".into(), "d".into()]).is_err());
+        assert!(task.release(&["c".into()]).is_err());
+        let suffix = vec!["c".into(), "d".into()];
+        let retained = ["a".into(), "b".into()];
+        task.release(&suffix).unwrap();
+        assert!(task.start(&retained).is_err());
+        task.accept(&WorkerEvent::Released {
+            task_id: 7,
+            transfer_id: 9,
+            recipient: 1,
+            nodeids: suffix,
+        })
+        .unwrap();
+        assert!(task.resume(1).is_err());
+        assert!(task.start(&["b".into()]).is_err());
+        task.start(&retained).unwrap();
+        assert!(task.accept(&report("a", "setup", "passed")).is_err());
+        for when in ["setup", "call", "teardown"] {
+            task.accept(&report("b", when, "passed")).unwrap();
+        }
+        assert!(task.accept(&report("c", "setup", "passed")).is_err());
+        let done = |exitstatus| WorkerEvent::Done {
+            task_id: 7,
+            exitstatus,
+            can_receive: Some(true),
+        };
+        assert!(task.accept(&done(0)).is_err());
+        task.accept(&done(1)).unwrap();
+    }
 }

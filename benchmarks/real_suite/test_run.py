@@ -1,5 +1,6 @@
 """Check public selectors only. No timing thresholds or generated workloads."""
 
+import io
 import json
 import os
 import runpy
@@ -40,6 +41,37 @@ def test_clean_launch_and_nested_pytest(monkeypatch, tmp_path):
     runpy.run_path(str(run.HERE / "probe.py"))["_isolate"]()
     assert not any(key.startswith(("BURST_", "PYTEST_")) for key in env)
     assert "PYTHONPATH" not in env
+
+
+def test_probe_counts_only_retained_items_after_a_split(monkeypatch):
+    trace = io.StringIO()
+    base = SimpleNamespace(
+        trace=trace,
+        pytest_sessionstart=lambda session: None,
+        pytest_runtest_setup=lambda item: None,
+        pytest_runtest_call=None,
+    )
+    monkeypatch.setitem(sys.modules, "_base_probe", base)
+    monkeypatch.setattr(
+        os, "environ", {"PYTEST_BURST_WORKER": "1", "PYTEST_XDIST_WORKER": "gw0"}
+    )
+    probe = runpy.run_path(str(run.HERE / "probe.py"))
+    cleanup = []
+    session = SimpleNamespace(
+        config=SimpleNamespace(add_cleanup=cleanup.append), testscollected=3
+    )
+    probe["pytest_sessionstart"](session)
+    for names in (["tiny"], ["first", "kept", "transferred"]):
+        session.items = [SimpleNamespace(nodeid=n, session=session) for n in names]
+        probe["pytest_runtest_setup"](session.items[0])
+    session.items.pop()  # Acknowledged removal from the donor's live queue.
+    probe["pytest_runtest_setup"](session.items[1])
+    cleanup.pop()()
+    assert json.loads(trace.getvalue().split("\t")[1]) == [
+        3,
+        True,
+        ["tiny", "first", "kept"],
+    ]
 
 
 def test_no_parallel_summary_for_mixed_fallbacks():

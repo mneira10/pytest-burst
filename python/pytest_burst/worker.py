@@ -10,6 +10,7 @@ import traceback
 from collections import deque
 from importlib.util import find_spec
 from pathlib import Path
+from time import monotonic
 from typing import Any, Literal, TextIO
 
 import pytest
@@ -132,6 +133,8 @@ class Worker:
         self._placement: dict[Path, deque[_Children]] = {}
         self.shutdown_status: int | None = None
         self.error: str | None = None
+        self.adaptive = False
+        self.cancelled = False
 
     def receive(self) -> dict[str, Any]:
         line = self.commands.readline()
@@ -222,7 +225,7 @@ class Worker:
                 return status
             task_id, path = command.get("task_id"), command.get("path")
             if (
-                command.get("type") not in ("run", "prepare_batch")
+                command.get("type") not in ("run", "run_adaptive", "prepare_batch")
                 or type(task_id) is not int
                 or not isinstance(path, str)
                 or not path
@@ -241,7 +244,13 @@ class Worker:
             if result is None:  # Cancelled while waiting for a batch grant.
                 self.shutdown_status = status
                 return status
-            self.send("done", task_id=task_id, exitstatus=result)
+            fields = {}
+            if command["type"] == "run_adaptive" or "take_from" in command:
+                # Earlier files can leave shared fixture definitions registered.
+                from ._batch import can_receive
+
+                fields["can_receive"] = can_receive(session)
+            self.send("done", task_id=task_id, exitstatus=result, **fields)
             if result != ExitCode.NO_TESTS_COLLECTED:
                 status = max(status, result)
 
@@ -280,15 +289,20 @@ class Worker:
 
             if not prepare(self, session, selected, command):
                 return None
-        self.send(
-            "collected",
-            task_id=self.task_id,
-            nodeids=[item.nodeid for item in selected],
+        nodeids = [item.nodeid for item in selected]
+        self.adaptive = (
+            command["type"] == "run_adaptive"
+            and len(nodeids) >= 8
+            and not self.collect_reports
+            and len(set(nodeids)) == len(nodeids)
         )
+        self.send("collected", task_id=self.task_id, nodeids=nodeids)
         for data in self.collect_reports:
             self.send("collect_report", task_id=self.task_id, data=data)
         if status == ExitCode.OK:
             config.hook.pytest_runtestloop(session=session)
+            if self.cancelled:
+                return None
             if session.testsfailed > previous_failures or session.shouldfail:
                 status = ExitCode.TESTS_FAILED
             elif session.shouldstop:
@@ -399,12 +413,33 @@ class Worker:
         # down the remaining session scope on shutdown.
         boundary = _NextFile.from_parent(session, name="<next file>")
         items = session.items
+        # Avoid polling the controller per item. Delay the fixture walk until
+        # there is a sample, then recheck eligibility on an actual release.
+        eligible = None
+        next_check = monotonic() + 0.015
         for index, item in enumerate(items):
             self.item_index = index
             nextitem = items[index + 1] if index + 1 < len(items) else boundary
             session.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
             if session.shouldfail or session.shouldstop:
                 break
+            completed = index + 1
+            if (
+                self.adaptive
+                and completed % 4 == 0
+                and len(items) - completed >= 4
+                and monotonic() >= next_check
+            ):
+                from ._batch import checkpoint, independent
+
+                if eligible is None:
+                    eligible = independent(session, items)
+                if not eligible:
+                    self.adaptive = False
+                elif not checkpoint(self, session, completed):
+                    self.cancelled = True
+                    break
+                next_check = monotonic() + 0.05
         return True
 
     def serialize(

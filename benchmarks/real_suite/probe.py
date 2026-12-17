@@ -29,6 +29,13 @@ def _isolate():
             os.environ.pop(key, None)
 
 
+def _save_assignment():
+    # The donor can release a suffix after the first setup. Read the list
+    # once its ownership is final, before moving on to the next assignment.
+    if burst_worker and current is not None:
+        selected.extend(i.nodeid for i in current)
+
+
 def pytest_sessionstart(session):
     global burst_worker, current, selected
     base.pytest_sessionstart(session)
@@ -41,6 +48,7 @@ def pytest_sessionstart(session):
         _isolate()
 
     def finish():
+        _save_assignment()
         # Streaming workers replace session.items per file. An idle placement
         # worker retains the full collection but never enters the setup hook.
         nodes = (
@@ -61,9 +69,8 @@ def pytest_runtest_setup(item):
     if current is not item.session.items:
         if current is None:
             _isolate()  # Also cover an executor after controller fallback.
+        _save_assignment()
         current = item.session.items
-        if burst_worker:
-            selected.extend(i.nodeid for i in current)
 
 
 pytest_runtest_call = base.pytest_runtest_call

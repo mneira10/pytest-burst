@@ -1,4 +1,4 @@
-"""The paused interval between pytest collection and the first item setup."""
+"""Ownership changes before setup or at a completed teardown boundary."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from .worker import Worker
 
 
-def _independent(session: pytest.Session, items: list[pytest.Item]) -> bool:
+def can_receive(session: pytest.Session) -> bool:
     # request.getfixturevalue() can reach fixtures absent from the static
     # closure. Even an apparently unused shared project fixture vetoes a split.
     manager = session._fixturemanager
@@ -22,14 +22,19 @@ def _independent(session: pytest.Session, items: list[pytest.Item]) -> bool:
     else:
         return False
     for fixture in registered:
-        module = fixture.func.__module__
+        module = getattr(fixture.func, "__module__", None) or ""
         if (
             fixture.scope != "function"
             and module != "pytest_burst.plugin"
             and not module.startswith("_pytest.")
         ):
             return False
+    return True
 
+
+def independent(session: pytest.Session, items: list[pytest.Item]) -> bool:
+    if not can_receive(session):
+        return False
     # Be conservative about both fixture dependencies (including autouse
     # and xunit setup) and parametrization overriding a fixture's scope.
     for item in items:
@@ -45,7 +50,7 @@ def _independent(session: pytest.Session, items: list[pytest.Item]) -> bool:
                 if fixture.scope == "function":
                     continue
                 # These are worker-local metadata, safe to read on either peer.
-                if (fixture.func.__module__, fixture.argname) not in {
+                if (getattr(fixture.func, "__module__", None), fixture.argname) not in {
                     ("pytest_burst.plugin", "worker_id"),
                     ("pytest_burst.plugin", "testrun_uid"),
                     ("_pytest.fixtures", "pytestconfig"),
@@ -67,7 +72,7 @@ def prepare(
         not worker.collect_reports
         and bool(nodeids)
         and len(set(nodeids)) == len(nodeids)
-        and _independent(session, items)
+        and independent(session, items)
     )
     worker.send("prepared", task_id=task, nodeids=nodeids, splittable=splittable)
     take_from = command.get("take_from")
@@ -80,26 +85,52 @@ def prepare(
             raise ValueError("invalid recipient selection")
         del items[:take_from]
 
+    return _grant(worker, session, items, splittable and take_from is None)
+
+
+def checkpoint(worker: Worker, session: pytest.Session, completed: int) -> bool:
+    worker.send("checkpoint", task_id=worker.task_id, completed=completed)
+    return _grant(worker, session, session.items, True, completed)
+
+
+def _grant(
+    worker: Worker,
+    session: pytest.Session,
+    items: list[pytest.Item],
+    may_release: bool,
+    completed: int = 0,
+) -> bool:
+    task = worker.task_id
     grant = worker.receive()
+    if completed and grant.get("type") == "continue_batch":
+        if (
+            type(grant.get("task_id")) is not int
+            or grant["task_id"] != task
+            or type(grant.get("completed")) is not int
+            or grant["completed"] != completed
+        ):
+            raise ValueError("stale batch checkpoint")
+        return True
     if grant.get("type") == "release_batch":
         removed = grant.get("nodeids")
         transfer = grant.get("transfer_id")
         recipient = grant.get("recipient")
         if (
-            not splittable
-            or take_from is not None
+            not may_release
             or type(grant.get("task_id")) is not int
             or grant["task_id"] != task
             or type(transfer) is not int
             or type(recipient) is not int
             or not isinstance(removed, list)
-            or not 0 < len(removed) < len(items)
+            or not 0 < len(removed) < len(items) - completed
             or removed != [item.nodeid for item in items[-len(removed) :]]
+            or (completed and not independent(session, items))
         ):
             raise ValueError("invalid batch release")
         # This is session.items, the actual queue consumed by runtestloop.
         # No item can start while this worker waits for either command.
         del items[-len(removed) :]
+        worker.adaptive = False
         worker.send(
             "released",
             task_id=task,
@@ -108,6 +139,8 @@ def prepare(
             nodeids=removed,
         )
         grant = worker.receive()
+    elif completed and grant.get("type") != "shutdown":
+        raise ValueError("expected continuation or release at checkpoint")
 
     if grant.get("type") == "shutdown":
         return False

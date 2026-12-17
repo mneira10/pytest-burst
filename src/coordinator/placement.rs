@@ -250,6 +250,7 @@ impl<'a> Execution<'a> {
                 WorkerEvent::Done {
                     task_id,
                     exitstatus,
+                    ..
                 } => {
                     let lane = &mut self.lanes[worker];
                     self.scheduler
