@@ -43,6 +43,19 @@ def files(root):
     }
 
 
+@pytest.mark.parametrize(("large", "services"), [(False, 128), (True, 512)])
+def test_sparse_keeps_one_test_in_each_service(tmp_path, large, services):
+    root = tmp_path / "suite"
+    ids = generate(root, "sparse", large)
+    assert len(list(root.rglob("*.py"))) == services * 16
+    assert len(list(root.rglob("*.md"))) == services * 16
+    assert len(list(root.rglob("*.json"))) == services * 16
+    assert ids == {
+        f"service_{i:03d}/feature_0/test_order_{16 * i:04d}.py::test_roundtrip"
+        for i in range(services)
+    }
+
+
 @pytest.mark.parametrize("shape", SHAPES)
 def test_reproducible_full_run(tmp_path, shape):
     root = tmp_path / "suite"

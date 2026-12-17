@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-SHAPES = ("wide", "tree", "params")
+SHAPES = ("wide", "tree", "params", "sparse")
 
 
 def _write(path: Path, source: str) -> None:
@@ -32,10 +32,14 @@ def generate(root: Path, shape: str, large: bool) -> set[str]:
             expected.update(f"{name}::test_roundtrip[{case}]" for case in cases)
         return expected
 
-    # Keep test modules identical so only the discovery layout changes.
-    for i in range(2_048 if large else 192):
+    # The optional sparse case keeps a large tree but runs only one test per
+    # service. Every other Python file is a normal application module.
+    modules = 2_048 if large else 192
+    if shape == "sparse":
+        modules = 8_192 if large else 2_048
+    for i in range(modules):
         directory = root
-        if shape == "tree":
+        if shape in ("tree", "sparse"):
             # Four features per service, four modules per feature.
             directory = root / f"service_{i // 16:03d}" / f"feature_{i // 4 % 4}"
             data = directory / "data"
@@ -43,6 +47,21 @@ def generate(root: Path, shape: str, large: bool) -> set[str]:
             _write(directory / f"order_{i:04d}.md", f"# Order {i}\n")
             _write(data / f"order_{i:04d}.json", f'{{"id": {i}}}\n')
 
+        if shape == "sparse":
+            if i % 16:
+                _write(
+                    directory / f"order_{i:04d}.py", "def amount():\n    return 125\n"
+                )
+            else:
+                path = directory / f"test_order_{i:04d}.py"
+                _write(
+                    path,
+                    f"def test_roundtrip():\n    assert int(str({i})) == {i}\n",
+                )
+                expected.add(f"{path.relative_to(root).as_posix()}::test_roundtrip")
+            continue
+
+        # Keep wide and tree test modules identical.
         path = directory / f"test_orders_{i:04d}.py"
         _write(
             path,

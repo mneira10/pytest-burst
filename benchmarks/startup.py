@@ -18,7 +18,8 @@ from validation import validate
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = "burst.exe" if os.name == "nt" else "burst"
-WEIGHTS = {"wide": 40, "tree": 40, "params": 20}
+DEFAULT_SUITES = ("wide", "tree", "params")
+WEIGHTS = {"wide": 40, "tree": 40, "params": 20, "sparse": 40}
 ENGINE = "burst-pytest"
 NO_BYTECODE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
@@ -274,7 +275,13 @@ def main():
         metavar="SECONDS",
         help="pause between launches outside the timed interval (default: no pause)",
     )
-    parser.add_argument("--suites", nargs="+", choices=WEIGHTS, default=list(WEIGHTS))
+    parser.add_argument(
+        "--suites",
+        nargs="+",
+        choices=WEIGHTS,
+        default=list(DEFAULT_SUITES),
+        help="default: wide tree params. Use sparse for a quick large-tree scan.",
+    )
     parser.add_argument(
         "--large", action="store_true", help="run the full stress sizes"
     )

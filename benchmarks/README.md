@@ -25,6 +25,7 @@ python benchmarks/startup.py --output target/start-main
 python benchmarks/startup.py --against target/start-main
 # Screen one change quickly, then confirm across more runs and larger suites
 python benchmarks/startup.py --suites tree --repeats 1
+python benchmarks/startup.py --suites sparse --repeats 1
 python benchmarks/startup.py --against target/start-main --repeats 8 --output target/start-next
 python benchmarks/startup.py --against target/start-main --large --repeats 1
 ```
@@ -53,6 +54,13 @@ The timeout defaults to 600 seconds per invocation.
 | `wide` | 40% | 192 files, 576 tests in one directory | 2,048 files, 6,144 tests |
 | `tree` | 40% | Same tests across 48 directories with unrelated Markdown and JSON files | 512 test directories, 6,144 tests |
 | `params` | 20% | 20 modules with 64 cases each | 20 modules with 5,000 cases each |
+
+For quick iterations on discovery, `--suites sparse` scans the same layout
+as the large tree with one test per service. It has 2,048 Python files,
+4,096 Markdown and JSON files, and 128 tests. The other Python files are
+application modules. With `--large` these counts quadruple. This diagnostic
+is opt-in and carries the same relative weight as `tree` if combined with
+other shapes. Check promising changes against the full test-heavy tree too.
 
 **Lower scores are better.** For each launch, measure elapsed time from just
 before process creation to each worker's first `pytest_runtest_call` hook,
