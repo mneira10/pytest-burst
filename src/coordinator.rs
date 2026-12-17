@@ -1,4 +1,5 @@
 mod batch;
+mod placement;
 
 use std::collections::{HashMap, VecDeque};
 use std::env;
@@ -46,8 +47,13 @@ fn fallback(out: &mut impl Write, reason: impl ToString) -> Result<i32> {
 }
 
 pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
-    if request.workers == 0 || request.dist != "worksteal" || request.maxfail > 0 {
+    if request.workers == 0 || request.maxfail > 0 {
         return fallback(out, "these options require full pytest collection");
+    }
+    match request.dist.as_str() {
+        "loadfile" | "loadscope" | "loadgroup" => return placement::run(request, out),
+        "worksteal" => {}
+        _ => return fallback(out, "unsupported distribution mode"),
     }
     let history = crate::history::prefetch();
     let mut files = match discover(config(&request)?) {

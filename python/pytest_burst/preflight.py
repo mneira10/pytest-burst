@@ -56,7 +56,13 @@ _FULL_RUN_OPTIONS = (
 )
 
 
-def _plugin_reason(manager: pytest.PytestPluginManager) -> str | None:
+def _plugin_reason(config: pytest.Config) -> str | None:
+    manager = config.pluginmanager
+    placement = config.getoption("dist", default=None) in (
+        "loadfile",
+        "loadscope",
+        "loadgroup",
+    )
     for name, plugin in manager.list_name_plugin():
         if plugin is None:  # Blocked with -p no:...
             continue
@@ -68,6 +74,10 @@ def _plugin_reason(manager: pytest.PytestPluginManager) -> str | None:
                     return f"{name} sets {setting}"
             # Ask pluggy for effective hook names, including specname aliases.
             for hook in manager.get_hookcallers(plugin) or ():
+                # Placement workers see the entire selection and agree on
+                # final node IDs and keys, including marks added by this hook.
+                if placement and hook.name == "pytest_collection_modifyitems":
+                    continue
                 if hook.name not in _PER_TEST_HOOKS:
                     return f"{name} implements {hook.name}"
             continue
@@ -320,7 +330,7 @@ def fallback_reason(config: pytest.Config) -> str | None:
     ):
         return "--max-warnings requires suite-wide warning counts"
 
-    reason = _plugin_reason(config.pluginmanager)
+    reason = _plugin_reason(config)
     if reason:
         return reason
     if not config.pluginmanager.hasplugin("python"):

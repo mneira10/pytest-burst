@@ -203,6 +203,7 @@ def test_split_opt_in_does_not_override_affinity(tmp_path, dist):
     assert result.returncode == 0, result.stdout
     assert "released" not in result.stdout
     owners = (tmp_path / "owners").read_text().splitlines()
+    assert "falling back" not in result.stdout
     assert len(owners) == 65
     assert len(set(owners)) == 1
 

@@ -90,6 +90,8 @@ def _worker_args(config: pytest.Config) -> list[str]:
     for dest, flag in (
         ("pythonwarnings", "-W"),
         ("deselect", "--deselect"),
+        ("ignore", "--ignore"),
+        ("ignore_glob", "--ignore-glob"),
         ("logger_disable", "--log-disable"),
     ):
         for value in config.getoption(dest, default=None) or ():

@@ -172,7 +172,7 @@ impl WorkerPool {
         path: impl Into<String>,
     ) -> Result<(), RuntimeError> {
         let path = path.into();
-        self.reserve(index, Task::new(task_id), &path)?;
+        self.reserve(index, Task::new(task_id), Some(&path))?;
         self.send(index, WorkerCommand::Run { task_id, path })
     }
 
@@ -185,7 +185,7 @@ impl WorkerPool {
         path: String,
         take_from: Option<usize>,
     ) -> Result<(), RuntimeError> {
-        self.reserve(index, Task::preparing(task_id), &path)?;
+        self.reserve(index, Task::preparing(task_id), Some(&path))?;
         self.send(
             index,
             WorkerCommand::PrepareBatch {
@@ -196,7 +196,50 @@ impl WorkerPool {
         )
     }
 
-    fn reserve(&mut self, index: usize, task: Task, path: &str) -> Result<(), RuntimeError> {
+    /// Collect once without running tests, returning a Placement manifest.
+    pub fn collect_placement(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        request: &ControllerRequest,
+    ) -> Result<(), RuntimeError> {
+        self.reserve(index, Task::placement(task_id), None)?;
+        self.send(
+            index,
+            WorkerCommand::CollectPlacement {
+                task_id,
+                dist: request.dist.clone(),
+                paths: request.paths.clone(),
+            },
+        )
+    }
+
+    /// Execute one complete unit by collection index. The lookahead is
+    /// solely for pytest's fixture teardown and cannot be executed yet.
+    pub fn run_placement(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        indices: Vec<usize>,
+        next_index: Option<usize>,
+    ) -> Result<(), RuntimeError> {
+        self.reserve(index, Task::new(task_id), None)?;
+        self.send(
+            index,
+            WorkerCommand::RunPlacement {
+                task_id,
+                indices,
+                next_index,
+            },
+        )
+    }
+
+    fn reserve(
+        &mut self,
+        index: usize,
+        task: Task,
+        path: Option<&str>,
+    ) -> Result<(), RuntimeError> {
         let task_id = task.id;
         if let Some(error) = &self.failure {
             return Err(error.clone());
@@ -209,7 +252,7 @@ impl WorkerPool {
         if !matches!(worker.state, State::Idle) {
             return Err(error("worker is not idle"));
         }
-        if path.is_empty() {
+        if path == Some("") {
             return Err(error("empty task path"));
         }
         if !self.dispatched.insert(task_id) {
