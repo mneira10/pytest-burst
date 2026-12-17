@@ -1,0 +1,6 @@
+[package]
+name = "burst-discovery"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Streaming pytest file discovery and queued file validation for pytest-burst"
