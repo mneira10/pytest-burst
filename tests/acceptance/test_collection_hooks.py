@@ -181,7 +181,7 @@ def test_workers_must_agree_after_project_selection(tmp_path):
 
             def pytest_collection_modifyitems(config, items):
                 if config.getoption("--project"):
-                    items.pop()
+                    items[:] = [item for item in items if item.path.name != "test_z.py"]
         """,
             ("--project",),
             "conftest.py",
@@ -192,7 +192,7 @@ def test_workers_must_agree_after_project_selection(tmp_path):
             def pytest_collection_modifyitems(items):
                 with Path("side-effect").open("a") as f:
                     f.write("once")
-                items.pop()
+                items[:] = [item for item in items if item.path.name != "test_z.py"]
         """,
             (),
             "pytest_collection_modifyitems",
@@ -200,7 +200,7 @@ def test_workers_must_agree_after_project_selection(tmp_path):
         (
             """
             def pytest_collection_modifyitems(items):
-                items.pop()
+                items[:] = [item for item in items if item.path.name != "test_z.py"]
         """,
             ("-p", "extra"),
             "unknown pytest plugin extra",
@@ -226,7 +226,10 @@ def test_unsupported_projects_run_once_locally(tmp_path, conftest, args, reason)
 
 def test_ignored_initial_conftest_would_be_missing_on_all_workers(tmp_path):
     files = {
-        "suite/test_extra/conftest.py": "def pytest_collection_modifyitems(items): items.pop()",
+        "suite/test_extra/conftest.py": """
+            def pytest_collection_modifyitems(items):
+                items[:] = [item for item in items if item.path.name != "test_z.py"]
+        """,
         "suite/test_a.py": BODY,
         "suite/test_z.py": BODY,
     }

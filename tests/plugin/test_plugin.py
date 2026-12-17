@@ -24,7 +24,7 @@ def project(tmp_path):
     package = tmp_path / "pytest_burst"
     package.mkdir()
     (package / "__init__.py").touch()
-    for name in ("plugin.py", "_controller.py", "_plugins.py"):
+    for name in ("plugin.py", "_controller.py", "_plugins.py", "_randomly.py"):
         shutil.copyfile(SOURCE / name, package / name)
     (package / "preflight.py").write_text(
         "import os\n"
@@ -225,6 +225,11 @@ def test_serial(project, tmp_path, args):
 
 @pytest.mark.parametrize("autoload", [True, False])
 def test_bypass_worker(project, tmp_path, autoload):
+    # Simulate the controller's resolved seed when both xdist and
+    # pytest-randomly can consume workerinput.
+    args = ["-n2"]
+    if autoload and importlib.util.find_spec("pytest_randomly"):
+        args.append("--randomly-seed=0")
     write_test(
         tmp_path,
         """
@@ -235,7 +240,7 @@ def test_bypass_worker(project, tmp_path, autoload):
     )
     check(
         project(
-            "-n2",
+            *args,
             autoload=autoload,
             PYTEST_BURST_WORKER="1",
             PYTEST_XDIST_WORKER="gw2",

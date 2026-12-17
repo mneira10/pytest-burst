@@ -61,6 +61,13 @@ jobs:
           uv pip install "pytest-xdist>=3.6,<4"
           uv run --no-project python -m pytest tests/plugin tests/acceptance tests/packaging
 
+      - name: Check installed coverage, socket and randomization plugins together
+        run: |
+          uv pip install pytest-cov==7.1.0 pytest-socket==0.8.1 "pytest-randomly>=5.0.0,<=5.1.0"
+          uv run --no-project python -m pytest tests/acceptance/test_coverage.py \
+            tests/acceptance/test_socket.py tests/acceptance/test_randomly.py \
+            tests/acceptance/test_collection_hooks.py
+
       - name: Test the benchmark harness and smoke all four cold engines
         if: matrix.os == 'ubuntu-latest' && matrix.versions.python == '3.14'
         run: |

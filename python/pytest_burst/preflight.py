@@ -530,6 +530,8 @@ def full_collection_reason(config: pytest.Config) -> str | None:
     """Explain why an approved worksteal run needs full worker collection."""
     if hooks := _project_modifyitems(config):
         return f"{hooks[0].plugin_name} implements pytest_collection_modifyitems"
+    if config.pluginmanager.hasplugin("randomly") and config.option.randomly_reorganize:
+        return "pytest-randomly reorders the full selection"
     return None
 
 
