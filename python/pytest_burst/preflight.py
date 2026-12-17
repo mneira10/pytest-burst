@@ -253,9 +253,11 @@ def _directory_reason(
     check_imports = config.option.importmode != "importlib"
     python_files = config.getini("python_files")
     patterns = config.getini("norecursedirs")
-    # _plugin_reason ruled out conftest ignores. Without command-line ignores
-    # or path patterns, pytest's fnmatch_ex only needs the entry name.
-    basename_only = not (config.option.ignore or config.option.ignore_glob) and all(
+    # _plugin_reason ruled out conftest ignores. Normalize command-line paths
+    # once per walk. Globs can match across directory separators.
+    ignored = {os.path.normcase(os.path.abspath(p)) for p in config.option.ignore or ()}
+    globs = [os.path.abspath(p) for p in config.option.ignore_glob or ()]
+    basename_only = all(
         "/" not in pattern and os.sep not in pattern for pattern in patterns
     )
 
@@ -319,6 +321,8 @@ def _directory_reason(
                     or ambiguous
                     or not basename_only
                     or excluded_name(name)
+                    or (ignored and os.path.normcase(entry.path) in ignored)
+                    or (globs and any(fnmatch(entry.path, p) for p in globs))
                     or _maybe_venv(entry.path)
                 )
                 if needs_check and pytest_ignore_collect(

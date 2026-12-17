@@ -254,6 +254,20 @@ def test_directory_exclusions_can_depend_on_the_parent(tmp_path, args):
     assert str(other) in decide(tmp_path, *args)
 
 
+def test_addopts_ignores_match_absolute_paths_across_directories(tmp_path):
+    write(
+        tmp_path / "pytest.ini",
+        "[pytest]\naddopts = --ignore=one/unused/../pkg --ignore-glob=two*pkg\n",
+    )
+    for parent in ("one", "two/deep"):
+        write(tmp_path / parent / "pkg/conftest.py", "raise AssertionError('ignored')")
+    assert decide(tmp_path) is None
+
+    active = tmp_path / "three/pkg/conftest.py"
+    write(active, "raise AssertionError('early import')")
+    assert str(active) in decide(tmp_path, "--ignore-glob=*/conftest.py")
+
+
 def test_nested_duplicate_imports_respect_file_ignores(tmp_path):
     for parent in ("one", "two"):
         write(tmp_path / parent / "pkg/test_same.py", "raise AssertionError")
@@ -282,6 +296,8 @@ def test_recursive_symlinks_fail_closed(tmp_path):
     except OSError as error:
         pytest.skip(f"cannot create a directory symlink: {error}")
     assert "symlink" in decide(tmp_path)
+    assert "symlink" in decide(tmp_path, "--ignore=other/loop")
+    assert decide(tmp_path, "--ignore-glob=lo?p") is None
     assert decide(tmp_path, "-o", "norecursedirs=lo?p") is None
 
 
@@ -447,6 +463,7 @@ def test_looponfail_must_be_inactive_and_have_only_known_hooks(tmp_path):
         (["--nf"], "--new-first"),
         (["--sw"], "--stepwise"),
         (["--ignore=//host/share"], "--ignore"),
+        (["--ignore-glob=//host/share/*"], "--ignore-glob"),
         (["--doctest-modules"], "--doctest-modules"),
         (["--pyargs"], "--pyargs"),
         (["-x"], "--maxfail"),
