@@ -118,16 +118,20 @@ file, use `--dist=loadscope` or `--dist=loadgroup` to let independent classes
 or groups run on different workers.
 
 Burst recognizes the installed pytest11 entry points for **pytest-mock**,
-**Faker**, **pytest-cov** and [**pytest-socket**](docs/pytest-socket.md).
-It checks the distribution, module and registered hooks. Explicit
-`-p pytest_mock`, `-p faker`, `-p pytest_cov` and `-p socket` also reach
-workers with plugin autoload disabled.
+**Faker**, **pytest-cov**, [**pytest-socket**](docs/pytest-socket.md) and
+[**pytest-randomly**](docs/randomly.md). It checks the distribution, module
+and registered hooks. Explicit `-p pytest_mock`, `-p faker`, `-p pytest_cov`,
+`-p socket` and `-p randomly` also reach workers with plugin autoload disabled.
 
 For [parallel coverage](docs/coverage.md), use pytest-cov 7.0 or 7.1 with
 one source directory below the working directory and default coverage.py
 settings. For example, `burst -n 2 --cov=app --cov-branch --cov-fail-under=90`
 checks the combined result once. Broader scopes such as `--cov=.`, custom
 coverage configuration and unsupported options use serial pytest.
+
+With pytest-randomly, Burst shares the resolved seed across workers and
+collects the full selection for shuffling. Use `--randomly-dont-reorganize`
+to keep per-test reseeding while streaming files.
 
 ### When Burst falls back
 

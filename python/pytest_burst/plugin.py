@@ -9,6 +9,7 @@ from collections.abc import Generator
 
 import pytest
 
+from . import _randomly
 from ._controller import ControllerError, run
 
 _workers = pytest.StashKey[int]()
@@ -90,6 +91,8 @@ def pytest_cmdline_main(config: pytest.Config) -> Generator[None, int, int]:
                 "workerid": os.environ.get("PYTEST_XDIST_WORKER", "master"),
                 "testrunuid": os.environ.get("PYTEST_XDIST_TESTRUNUID") or _uid(config),
             }
+        if hasattr(config, "workerinput"):
+            _randomly.configure_worker(config)
     elif _xdist(config) and config.option.numprocesses:
         raise pytest.UsageError(
             "Both pytest-burst and pytest-xdist are enabled. "

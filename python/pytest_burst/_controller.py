@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from . import _randomly
 from ._plugins import WORKER_PLUGINS
 
 
@@ -66,6 +67,9 @@ def _worker_args(config: pytest.Config) -> list[str]:
     for override in opt.override_ini or ():
         if override.partition("=")[0].strip() != "addopts":
             args.extend(("-o", override))
+
+    if config.pluginmanager.hasplugin("randomly"):
+        args.extend(_randomly.worker_args(config))
 
     for name in ("no:xdist", "no:xdist.looponfail"):
         args.extend(("-p", name))

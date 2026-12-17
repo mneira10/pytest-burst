@@ -165,8 +165,12 @@ def test_streaming_keeps_measuring_and_honors_no_cover(tmp_path):
                 assert hit() == 42
         """
         expected.append(f"test_{name}.py::test_hit")
-    result = run(tmp_path, "plugin", files, "--cov=app", "--cov-report=json")
+    options = ["--cov=app", "--cov-report=json"]
+    if entry_points(group="pytest11", name="randomly"):
+        options.append("--randomly-dont-reorganize")
+    result = run(tmp_path, "plugin", files, *options)
     result.check(0, expected)
+    assert "switching from --dist=worksteal" not in result.output
     assert all(event.worker for event in result.events)
     report = json.loads((tmp_path / "coverage.json").read_text())
     assert report["files"]["app/__init__.py"]["missing_lines"] == [2]

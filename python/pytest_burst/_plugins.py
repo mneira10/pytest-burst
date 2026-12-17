@@ -10,9 +10,12 @@ from types import ModuleType
 
 import pytest
 
-# Entry point -> distribution, implementation, exact effective hooks. Fixture
-# providers are reviewed individually. An empty hook set alone isn't enough.
+from . import _randomly
+
+# Entry point -> distribution, implementation, exact effective hooks (possibly
+# version-dependent). An empty hook set alone isn't enough.
 WORKER_PLUGINS = {
+    "randomly": ("pytest-randomly", "pytest_randomly", _randomly.hooks_for),
     "faker": ("faker", "faker.contrib.pytest.plugin", set()),
     "socket": (
         "pytest-socket",
@@ -95,8 +98,13 @@ def identity_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str
         or (dist.project_name or "").lower() != project
         or not vars(plugin).get("__file__")
         or Path(plugin.__file__) != Path(dist.locate_file(file)).absolute()
-        or {hook.name for hook in manager.get_hookcallers(plugin) or ()} != hooks
     ):
+        return f"unsupported pytest plugin {name} ({plugin.__name__})"
+    if callable(hooks):
+        hooks = hooks(dist.version)
+        if hooks is None:
+            return f"unsupported {project} version {dist.version}"
+    if {hook.name for hook in manager.get_hookcallers(plugin) or ()} != hooks:
         return f"unsupported pytest plugin {name} ({plugin.__name__})"
     # The pytest console script can import the installed plugin before it
     # adds the project to sys.path. A python -m worker starts with cwd first.
@@ -134,4 +142,6 @@ def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str |
             return active_reason(config, plugin, options, _IDLE_COV)
         if options != _IDLE_COV:
             return "pytest-cov options require regular pytest"
+    if name == "randomly":
+        return worker_loading_reason(config, name) or _randomly.unsupported(config)
     return None
