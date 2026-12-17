@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from statistics import median
 
-from run import CASES, ENGINES, EXTRA, FOCUS, SEED, SMALL, bench, generate, trials
+from cold_study import CASES, ENGINES, EXTRA, FOCUS, SEED, SMALL, bench, generate, trials
 
 
 def checked_samples(rows, cases):

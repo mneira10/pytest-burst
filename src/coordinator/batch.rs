@@ -126,6 +126,9 @@ impl Run {
             return Err("interrupted before batch start".into());
         }
         transfer.start(recipient, &other[cut..])?;
+        // This is the only file. The donor's status covers only its own
+        // items and a two-worker duration cannot estimate a whole-file run.
+        self.history = None;
         if self.trace {
             eprintln!(
                 "burst: {} released {} items to {} (transfer {peer_id}): {path}",

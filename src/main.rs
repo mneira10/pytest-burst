@@ -1,5 +1,6 @@
 mod cli;
 mod coordinator;
+mod history;
 mod outcome;
 
 use std::env;

@@ -84,6 +84,12 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// A hint for scheduling, computed during discovery. This non-cryptographic
+    /// hash can change between builds and never replaces dispatch validation.
+    pub fn content_fingerprint(&self) -> u64 {
+        self.stamp.content
+    }
+
     /// Reopen and fingerprint this file immediately before dispatch.
     /// Treat any error as stale work and stop the run.
     pub fn validate(&self) -> Result<(), DiscoveryError> {
