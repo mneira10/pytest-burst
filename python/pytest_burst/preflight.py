@@ -439,6 +439,19 @@ def _target_reason(config: pytest.Config) -> str | None:
     )
 
 
+def full_collection_reason(config: pytest.Config) -> str | None:
+    """Explain why an approved worksteal run needs full worker collection."""
+    manager = config.pluginmanager
+    hook = manager.hook.pytest_collection_modifyitems
+    for impl in hook.get_hookimpls():
+        if (
+            isinstance(impl.plugin, ModuleType)
+            and impl.plugin in manager._conftest_plugins
+        ):
+            return f"{impl.plugin_name} implements {hook.name}"
+    return None
+
+
 def fallback_reason(config: pytest.Config) -> str | None:
     """Return a reason for regular pytest collection, or None before dispatch."""
     if not (8, 4) <= pytest.version_tuple[:2] < (10, 0):
