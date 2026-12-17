@@ -153,6 +153,7 @@ def test_probe_timestamps_only_the_first_call_when_enabled(
     monkeypatch.setenv("BURST_BENCH_TRACE", str(tmp_path))
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
     monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "2")
+    monkeypatch.setenv("PYTEST_BURST_WORKER", "1")
     monkeypatch.delenv("BURST_BENCH_STARTS", raising=False)
     if timed:
         monkeypatch.setenv("BURST_BENCH_STARTS", "1")
@@ -165,9 +166,27 @@ def test_probe_timestamps_only_the_first_call_when_enabled(
             item = SimpleNamespace(nodeid=node)
             probe.pytest_runtest_setup(item)
             probe.pytest_runtest_call(item)
+            if timed:
+                probe.trace.flush()
+                (path,) = tmp_path.iterdir()
+                assert f"execute\t{node}" not in path.read_text()
+            probe.record_body(node)
     (path,) = tmp_path.iterdir()
     session = "\t25" if timed else ""
     call = "\t50" if timed else ""
     assert path.read_text() == (
         f"session\tgw0\t2{session}\nfirst\t40\ta\nexecute\ta{call}\nexecute\tc\n"
     )
+
+
+def test_timed_probe_rejects_non_burst_workers(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(bench.PROBE.parent))
+    import burst_bench_probe as probe
+
+    monkeypatch.setenv("BURST_BENCH_TRACE", str(tmp_path))
+    monkeypatch.setenv("BURST_BENCH_STARTS", "1")
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    monkeypatch.delenv("PYTEST_BURST_WORKER", raising=False)
+    with ExitStack() as stack, pytest.raises(pytest.UsageError, match="Burst workers"):
+        config = SimpleNamespace(add_cleanup=stack.callback)
+        probe.pytest_sessionstart(SimpleNamespace(config=config))

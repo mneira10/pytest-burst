@@ -9,6 +9,17 @@ def _write(path: Path, source: str) -> None:
     path.write_text(source, encoding="utf-8", newline="\n")
 
 
+def _test_module(path: Path, source: str) -> None:
+    # Keep generated projects runnable under plain pytest without the probe.
+    _write(
+        path,
+        "try:\n"
+        "    from burst_bench_probe import record_body\n"
+        "except ModuleNotFoundError:\n"
+        "    def record_body(nodeid): pass\n\n" + source,
+    )
+
+
 def generate(root: Path, shape: str, large: bool) -> set[str]:
     """Create a fresh project and return all expected root-relative pytest IDs."""
     if shape not in SHAPES:
@@ -22,11 +33,12 @@ def generate(root: Path, shape: str, large: bool) -> set[str]:
         for i in range(20):
             name = f"test_orders_{i:04d}.py"
             cases = range(i * count, (i + 1) * count)
-            _write(
+            _test_module(
                 root / name,
                 "import pytest\n\n\n"
                 f'@pytest.mark.parametrize("order_id", {cases})\n'
                 "def test_roundtrip(order_id):\n"
+                f'    record_body(f"{name}::test_roundtrip[{{order_id}}]")\n'
                 "    assert int(str(order_id)) == order_id\n",
             )
             expected.update(f"{name}::test_roundtrip[{case}]" for case in cases)
@@ -54,34 +66,39 @@ def generate(root: Path, shape: str, large: bool) -> set[str]:
                 )
             else:
                 path = directory / f"test_order_{i:04d}.py"
-                _write(
+                _test_module(
                     path,
-                    f"def test_roundtrip():\n    assert int(str({i})) == {i}\n",
+                    "def test_roundtrip():\n"
+                    f"    record_body('{path.relative_to(root).as_posix()}::test_roundtrip')\n"
+                    f"    assert int(str({i})) == {i}\n",
                 )
                 expected.add(f"{path.relative_to(root).as_posix()}::test_roundtrip")
             continue
 
-        # Keep wide and tree test modules identical.
+        # Keep the same test logic across wide and tree.
         path = directory / f"test_orders_{i:04d}.py"
-        _write(
+        name = path.relative_to(root).as_posix()
+        _test_module(
             path,
             f"""import json
 
 
 def test_parse_id():
+    record_body("{name}::test_parse_id")
     assert int("ORD-{i:06d}".removeprefix("ORD-")) == {i}
 
 
 def test_format_id():
+    record_body("{name}::test_format_id")
     assert str({i}).zfill(6) == "{i:06d}"
 
 
 def test_json_roundtrip():
+    record_body("{name}::test_json_roundtrip")
     order = dict(id={i}, quantity=2)
     assert json.loads(json.dumps(order)) == order
 """,
         )
-        name = path.relative_to(root).as_posix()
         expected.update(
             f"{name}::{test}"
             for test in ("test_parse_id", "test_format_id", "test_json_roundtrip")

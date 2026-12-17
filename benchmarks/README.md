@@ -47,7 +47,8 @@ workers. Use `--workers` to change the count. Each sample gets new processes,
 suite files, probe, home and caches. Installed dependencies, OS caches and Burst
 bytecode may be warm. The probe and Burst plugin load explicitly with autoload
 disabled. The harness sets `PYTEST_BURST_EXECUTABLE` to the copied binary.
-The timeout defaults to 600 seconds per invocation.
+The timeout defaults to 600 seconds per invocation. On POSIX a timeout
+allows up to six more seconds for pytest to shut down its workers.
 
 | Shape | Weight | Default full run | `--large` full run |
 | --- | ---: | --- | --- |
@@ -63,8 +64,8 @@ is opt-in and carries the same relative weight as `tree` if combined with
 other shapes. Check promising changes against the full test-heavy tree too.
 
 **Lower scores are better.** For each launch, measure elapsed time from just
-before process creation to each worker's first `pytest_runtest_call` hook,
-after setup. Average the mean and the maximum of those times with equal
+before process creation to the first statement in each worker's first
+test body, after setup. Average the mean and the maximum of those times with equal
 weight. This charges for every waiting worker and gives extra weight to the
 last worker to start. Take the weighted mean across shapes within a round,
 renormalizing the weights when using `--suites`. File discovery gets 80% of
@@ -85,9 +86,10 @@ collection and fixture setup. `exit` includes all execution, reporting and
 shutdown. Inspect it for throughput regressions. Neither suite generation
 nor validation counts toward these times.
 
-Every trial runs to completion. The generated node IDs must each execute
-once with passing setup, call and teardown reports on the workers and matching
-reports in the controller. Every requested worker must execute a test. A
+Every trial runs to completion. Each generated test records its own node ID
+on entry. Every ID must appear exactly once with passing setup, call and
+teardown reports on the workers and matching reports in the controller.
+Every requested Burst worker must execute a test. A
 fallback, idle worker, failed test or invalid trace aborts the run without
 a score. Use fewer workers if the suite is too small. The generator tests
 check the default node sets against serial pytest outside the iteration loop.

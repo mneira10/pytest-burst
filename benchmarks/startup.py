@@ -248,6 +248,7 @@ def run(options, work):
     hashes["candidate"] = fingerprint(builds["candidate"])
     metadata = {
         "started": datetime.now(timezone.utc).isoformat(),
+        "measurement": "launch_to_first_test_body",
         "machine": bench.machine(),
         "options": vars(options),
         "weights": {shape: WEIGHTS[shape] for shape in options.suites},
