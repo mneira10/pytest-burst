@@ -61,7 +61,16 @@ pub fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
         Err(reason) => return fallback(out, reason),
     };
     if files.has_grouped_selectors() {
-        return fallback(out, "multiple selectors on the same file");
+        // Let pytest resolve the original, possibly interleaved arguments in
+        // one collection. A missing node must stop even unrelated files from
+        // running. Placement still steals whole files after workers agree.
+        return placement::run(
+            ControllerRequest {
+                dist: "loadfile".into(),
+                ..request
+            },
+            out,
+        );
     }
     let first = match files.next() {
         None => return Ok(outcome::NO_TESTS),

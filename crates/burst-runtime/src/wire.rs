@@ -37,6 +37,9 @@ pub enum ControllerResponse {
     Finished {
         exitstatus: i32,
     },
+    UsageError {
+        message: String,
+    },
     #[serde(untagged)]
     Worker {
         worker_id: String,
@@ -97,6 +100,8 @@ pub enum WorkerEvent {
     Placement {
         task_id: u64,
         items: Vec<(String, Option<String>)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        usage_errors: Vec<String>,
     },
     Collected {
         task_id: u64,

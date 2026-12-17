@@ -73,11 +73,13 @@ launch nested pytest during early plugin loading or fallback collection.
    A separate serial execution must collect exactly that multiset. Both
    invocations are excluded from the timing summary.
 2. Every xdist worker, even an idle one, must collect the complete selection.
-   Burst workers replace their item lists per file. The adapter snapshots each
-   list on its first setup and checks the cumulative count at session cleanup.
-   Each worker must execute its own selection and the combined selection must
-   match serial. The harness checks worker IDs, engine identity, counts and
-   the controller's selected count.
+   The same check applies to parallel Burst runs with distinct node IDs from
+   the same file. The harness detects those requests from the original targets
+   and checks that each file runs on one worker. Streaming Burst workers
+   replace their item lists per file and must execute their own selections.
+   The adapter snapshots each list on its first setup and reads idle workers'
+   lists at cleanup. The harness checks worker IDs, engine identity, selection
+   counts and the controller's selected count against the serial run.
 3. Per node, the local trace must show setup, one call hook, a call report
    and teardown in order. Skipped setup has no call. The controller's
    forwarded reports must agree independently, including for native Burst.

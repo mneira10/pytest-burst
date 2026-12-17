@@ -212,6 +212,37 @@ def test_overlapping_arguments(tmp_path):
     assert "ambiguous" in decide(tmp_path, "suite/test_a.py", "suite/test_a.py")
 
 
+def test_grouped_selectors_stay_opaque_and_do_not_import_files(tmp_path):
+    write(tmp_path / "test_a.py", "raise AssertionError('early import')")
+    assert (
+        decide(
+            tmp_path,
+            "test_a.py::TestA::test_it[a::b [1]]",
+            "./test_a.py::test_it",
+            "test_a.py::TestA::test_it[a::b [2]]",
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("::test_a", "::test_a"),
+        ("::test_a[a::b]", "::test_a[a::b]"),
+        ("::test_a[a::b]", "::test_a"),
+        ("::TestA", "::TestA::test_it"),
+        ("::TestA::test_it[0]", "::TestA"),
+        ("", "::test_a"),
+        ("::test_a", ""),
+        ("::test_a", "::"),
+    ],
+)
+def test_ambiguous_selectors_are_rejected_in_preflight(tmp_path, first, second):
+    write(tmp_path / "test_a.py", "raise AssertionError('early import')")
+    assert decide(tmp_path, "test_a.py" + first, "./test_a.py" + second)
+
+
 @pytest.mark.parametrize(
     ("source", "risk"),
     [
@@ -249,6 +280,33 @@ def test_unknown_plugin_even_without_a_collection_hook(tmp_path):
     )
     write(tmp_path / "conftest.py", "pytest_plugins = ['pytest_burst_extra']")
     assert "pytest_burst_extra" in decide(tmp_path)
+
+
+def test_known_plugin_requires_its_entry_point_and_exact_effective_hooks(tmp_path):
+    plugin = tmp_path / "pytest_mock/__init__.py"
+    write(
+        plugin, "def pytest_addoption(parser): pass\ndef pytest_configure(config): pass"
+    )
+    # Even if pytest-mock is installed, a local module can shadow its package.
+    assert "pytest_mock" in decide(tmp_path, "-p", "pytest_mock")
+    info = tmp_path / "pytest_mock-3.0.dist-info"
+    write(info / "METADATA", "Name: pytest-mock\nVersion: 3.0\n")
+    write(info / "entry_points.txt", "[pytest11]\npytest_mock = pytest_mock\n")
+    assert decide(tmp_path, "-p", "pytest_mock") is None
+    with plugin.open("a") as stream:
+        stream.write(
+            "\nimport pytest\n"
+            "@pytest.hookimpl(specname='pytest_collection_modifyitems')\n"
+            "def pytest_alias(items): items.clear()\n"
+        )
+    assert "pytest_mock" in decide(tmp_path, "-p", "pytest_mock")
+
+
+def test_unknown_fixture_only_plugin_stays_serial(tmp_path):
+    write(
+        tmp_path / "extra.py", "import pytest\n@pytest.fixture\ndef data(): return 42"
+    )
+    assert "unknown pytest plugin extra" in decide(tmp_path, "-p", "extra")
 
 
 def test_benchmark_probe_must_reach_workers_and_only_observe_execution(
@@ -299,6 +357,7 @@ def test_looponfail_must_be_inactive_and_have_only_known_hooks(tmp_path):
         (["--doctest-modules"], "--doctest-modules"),
         (["--pyargs"], "--pyargs"),
         (["-x"], "--maxfail"),
+        (["--maxfail=2"], "--maxfail"),
         (["-p", "no:python"], "Python collector"),
         (["-o", "python_files=spec[ab].py"], "python_files"),
     ],

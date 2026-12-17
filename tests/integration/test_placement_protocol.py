@@ -26,7 +26,8 @@ for line in sys.stdin:
     if cmd["type"] == "collect_placement":
         if fault == "batch":
             send("prepared", task_id=task, nodeids=["a"], splittable=True)
-        send("placement", task_id=task, items=[["a", "pair"], ["b", "pair"], ["c", None]])
+        send("placement", task_id=task, items=[["a", "pair"], ["b", "pair"], ["c", None]],
+             usage_errors=["invalid selector"] if fault == "usage" else [])
         if fault == "duplicate":
             send("placement", task_id=task, items=[])
         if fault == "early":
@@ -47,6 +48,7 @@ for line in sys.stdin:
         ("duplicate", "duplicate collected"),
         ("early", "extra or duplicate report"),
         ("empty", "inconsistent placement collection status"),
+        ("usage", "inconsistent placement collection status"),
         ("wrong", "wrong placement unit"),
         ("missing", "missing setup report"),
     ],

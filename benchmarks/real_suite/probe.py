@@ -41,9 +41,13 @@ def pytest_sessionstart(session):
         _isolate()
 
     def finish():
-        # xdist collects the complete selection even on idle workers. A Burst
-        # worker replaces session.items on every file, so save those at setup.
-        nodes = selected if burst_worker else [i.nodeid for i in session.items]
+        # Streaming workers replace session.items per file. An idle placement
+        # worker retains the full collection but never enters the setup hook.
+        nodes = (
+            selected
+            if burst_worker and current is not None
+            else [i.nodeid for i in session.items]
+        )
         data = [session.testscollected, burst_worker, nodes]
         base.trace.write("finish\t" + json.dumps(data) + "\n")
 

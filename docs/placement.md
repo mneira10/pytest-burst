@@ -13,6 +13,16 @@ With pytest-xdist also installed, use `pytest -p no:xdist -n 2 --dist=loadgroup`
 to select Burst, or `-p no:burst` to select xdist. The `burst` command disables
 xdist itself. Both `burst` and `pytest -n auto` default to streaming worksteal.
 
+When you select several distinct node IDs in the same file, worksteal uses
+the full `loadfile` collection path. Every worker passes the original arguments
+to pytest in order, including parameter IDs containing spaces, brackets or
+`::`. An invalid selector stops all files before execution. After workers agree,
+each file forms one unit and idle workers can steal unstarted units. The
+streaming file checks, duration history and opt-in file splitting do not
+apply to this path. Explicit placement modes keep their normal keys. Preflight
+still checks the requested mode, so a conftest with
+`pytest_collection_modifyitems` needs an explicit placement mode.
+
 | Mode | Tests kept together |
 | --- | --- |
 | `loadfile` | All selected tests with the same pytest file path, including every class. |
@@ -62,6 +72,10 @@ Pytest's node IDs are preserved.
   manifest must fit the worker protocol's 64 MiB event limit. Keep imports
   and parameter generation deterministic. Matching IDs cannot detect
   different parameter values hidden behind the same explicit ID.
+- Like xdist, parallel runs report selected outcomes and can omit the serial
+  terminal's deselection count. A fully deselected run exits with code 5.
+  A missing node exits with code 4. Burst reports the same collection
+  diagnostic only once across workers.
 - Rust schedules whole units, largest item counts first, preserving
   collection order within each unit. Each worker reserves up to one more
   unit so pytest sees the actual next item for fixture teardown. Idle
@@ -81,7 +95,9 @@ Pytest's node IDs are preserved.
 
 After `ready`, `collect_placement` requests the selected paths and mode.
 The worker returns `placement` with ordered pairs of node ID and key
-(`null` for an independent item), then collection reports and `done`.
+(`null` for an independent item) and any `usage_errors`, then collection
+reports and `done`. The coordinator forwards distinct `usage_error` messages
+for pytest to display after worker shutdown.
 No tests may run during this task. Each subsequent `run_placement` has a
 new task ID, a list of collection indices and an optional `next_index`
 for fixture teardown. Only the listed indices may run. The coordinator

@@ -151,10 +151,47 @@ def test_fail_fast_runs_finalizer(tmp_path, runner):
                 record(request)
         """,
     }
-    result = run(tmp_path, runner, files, "-x")
+    result = run(tmp_path, runner, files, "-x", trace=True)
     result.check(1, ["test_stop.py::test_fail"])
     assert [e.phase for e in result.events] == ["call", "teardown"]
     assert "stop here" in result.output
+    if runner in BURST:
+        assert "falling back to regular pytest" in result.output
+        assert "--maxfail" in result.output
+        assert "burst: gw" not in result.output
+        assert all(e.worker is None for e in result.events)
+
+
+@pytest.mark.parametrize("runner", [SERIAL, XDIST, *BURST])
+@pytest.mark.parametrize("override", [False, True])
+def test_effective_failure_limit(tmp_path, runner, override):
+    files = {
+        "pytest.ini": "[pytest]\naddopts = --maxfail=2\n",
+        "test_limit.py": """
+            import pytest
+            from probe import record
+
+            @pytest.mark.parametrize("i", range(6))
+            def test_fail(request, i):
+                record(request)
+                pytest.fail("counted failure")
+        """,
+    }
+    args = ("--maxfail=0",) if override else ()
+    result = run(tmp_path, runner, files, *args, trace=True)
+    nodes = [f"test_limit.py::test_fail[{i}]" for i in range(6)]
+    if runner == "xdist" and not override:
+        # Already-running tests can finish after xdist starts shutting down.
+        calls = [e.nodeid for e in result.events]
+        assert result.status in (1, 2), result.output
+        assert 2 <= len(calls) == len(set(calls))
+        assert set(calls) <= set(nodes)
+        return
+    result.check(1, nodes if override else nodes[:2])
+    if runner in BURST:
+        assert ("falling back" in result.output) == (not override)
+        assert ("burst: gw" in result.output) == override
+        assert all(bool(e.worker) == override for e in result.events)
 
 
 SELECTION = {

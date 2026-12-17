@@ -1,9 +1,9 @@
 # Installed Burst acceptance tests
 
 Use a clean Python 3.10+ virtual environment with pytest 8.4 or 9. Install the
-Burst wheel built for that environment. The only optional dependency is
-pytest-xdist for the comparison runs. For example, from the repository root
-with a wheel path in `BURST_WHEEL` on POSIX, run
+Burst wheel built for that environment. Install pytest-xdist for comparison
+runs. For example, from the repository root with a wheel path in
+`BURST_WHEEL` on POSIX, run
 
 ```sh
 uv venv --python 3.12 .venv
@@ -18,7 +18,23 @@ isolate the outer test process from plugin autoloading, set
 inherited pytest settings for each child.
 
 The default suite requires both installed entry points. A missing plugin or
-executable fails the tests. Only xdist comparisons skip when xdist is absent.
+executable fails the tests. Xdist comparisons skip when xdist is absent.
+The optional plugin tests use installed pytest11 entry points. To run those
+checks with real fixtures, autoload, explicit plugins and coverage thresholds,
+use a separate environment with the wheel and xdist installed, then run
+
+```sh
+uv pip install pytest-mock Faker pytest-cov
+python -m pytest tests/acceptance/test_plugins.py
+```
+
+The grouped selector comparisons in `test_selectors.py` check parameter IDs,
+duplicate and overlapping targets, selection filters, missing nodes, fixture
+lifetimes, JUnit XML and exit codes. Two test bodies in different files must
+signal each other from distinct workers. The failure-limit comparisons in
+`test_behavior.py` allow xdist to finish in-flight tests and require Burst's
+serial fallback to match pytest's exact stopping point.
+
 The SIGINT tests skip outside POSIX. To exercise just the real pytest controls
 during development, without installing Burst, run
 
@@ -31,7 +47,8 @@ Each case uses a fresh temporary project. Plugin runs invoke
 selectors only where needed. `PYTEST_XDIST_AUTO_NUM_WORKERS=2` fixes the
 worker count. When xdist is installed, the Burst children block both xdist
 entry points through `PYTEST_ADDOPTS`. The baseline children disable autoload
-and load only xdist for xdist cases.
+and load xdist only for xdist cases. Tests of third-party fixtures explicitly
+load the same fixture providers for both baselines.
 
 The early-start test blocks a module import until another file's test body
 observes that import and signals back. A timeout in the real serial and xdist

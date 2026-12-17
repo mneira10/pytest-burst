@@ -5,6 +5,7 @@ import os
 import runpy
 import subprocess
 import sys
+from collections import Counter
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,20 +93,45 @@ def test_failed_launch_aborts_without_timings_or_private_data(
     assert "engines" not in summary
 
 
-@pytest.mark.parametrize("fallback", [False, True])
-def test_installed_commands_and_fallback(tmp_path, fallback, monkeypatch):
+def test_grouped_selectors_use_normalized_paths_and_opaque_parameters():
+    first = "test_a.py::test_one[a::b]"
+    assert run.grouped_selectors([first, "test_b.py", "./test_a.py::test_one[a::c]"])
+    assert not run.grouped_selectors([first, "./" + first, "test_b.py::test_two"])
+
+
+CONTROLLER = "tests/integration/test_controller.py::"
+FIRST = CONTROLLER + "test_forwards_ordered_events_and_waits_for_shutdown"
+SECOND = CONTROLLER + "test_late_teardown_failure_overrides_passing_reports"
+OTHER = "tests/worker/test_worker.py::test_idle_shutdown_never_collects"
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected", "mode", "active"),
+    [
+        pytest.param([FIRST, OTHER], [FIRST, OTHER], "parallel", None, id="streaming"),
+        pytest.param([FIRST, SECOND], [FIRST, SECOND], "parallel", 1, id="grouped"),
+        pytest.param(
+            [FIRST, OTHER, SECOND],
+            [FIRST, OTHER, SECOND],
+            "parallel",
+            2,
+            id="interleaved",
+        ),
+        # Pytest collects the repeated node only once. Burst must defer to
+        # that decision before dispatch instead of running a duplicate.
+        pytest.param(
+            [FIRST, OTHER, FIRST], [FIRST, OTHER], "fallback", 1, id="duplicate"
+        ),
+    ],
+)
+def test_installed_commands_and_fallback(
+    tmp_path, targets, expected, mode, active, monkeypatch
+):
     try:
         metadata.distribution("pytest-burst")
     except metadata.PackageNotFoundError:
         pytest.skip("install the Burst wheel for the four-engine smoke checks")
     pytest.importorskip("xdist")
-    target = "tests/integration/test_controller.py::"
-    # Two node IDs in the same file trigger an explicit pre-dispatch fallback.
-    second = (
-        target + "test_late_teardown_failure_overrides_passing_reports"
-        if fallback
-        else "tests/worker/test_worker.py::test_idle_shutdown_never_collects"
-    )
     output = tmp_path / "result.json"
     monkeypatch.setenv("PYTEST_BURST_WORKER", "1")
     monkeypatch.setenv("PYTEST_PLUGINS", "not_a_plugin")
@@ -122,8 +148,7 @@ def test_installed_commands_and_fallback(tmp_path, fallback, monkeypatch):
             "1",
             "--timeout",
             "30",
-            target + "test_forwards_ordered_events_and_waits_for_shutdown",
-            second,
+            *targets,
         ],
         check=False,
         cwd=Path(run.__file__).resolve().parents[2],
@@ -133,19 +158,25 @@ def test_installed_commands_and_fallback(tmp_path, fallback, monkeypatch):
     )
     assert proc.returncode == 0, proc.stderr
     data = json.loads(output.read_text())
-    assert data["selected"] == 2
+    assert data["selected"] == len(expected)
+    assert data["selection_sha256"] == run.digest(Counter(expected))
     assert "test_controller" not in output.read_text()
     assert str(tmp_path) not in output.read_text()
     assert data["summary"]["status"] == "inconclusive"
     assert [row["engine"] for row in data["samples"]] == list(run.ENGINES)
     for row in data["samples"]:
-        assert row["calls"] == 2
+        assert row["calls"] == len(expected)
         assert row["exit_status"] == 0
         assert 0 <= row["first_setup_ns"] <= row["exit_ns"]
         if row["engine"] == "serial":
             assert row["mode"] == "serial" and row["workers"] == 0
-        elif fallback and row["engine"].startswith("burst"):
-            assert row["mode"] == "fallback" and row["workers"] == 0
-            assert "exit_ns" not in data["summary"]["engines"][row["engine"]]
-        else:
+        elif row["engine"] == "xdist":
             assert row["mode"] == "parallel" and row["workers"] == 2
+        else:
+            assert row["mode"] == mode
+            assert row["workers"] == (0 if mode == "fallback" else 2)
+            if active is not None:
+                assert row["active_executors"] == active
+            summary = data["summary"]["engines"][row["engine"]]
+            assert summary["fallbacks"] == int(mode == "fallback")
+            assert ("exit_ns" in summary) == (mode == "parallel")

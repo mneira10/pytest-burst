@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from ._plugins import WORKER_PLUGINS
+
 
 class ControllerError(Exception):
     """An unsafe or incomplete run. Never retry these tests locally."""
@@ -68,8 +70,10 @@ def _worker_args(config: pytest.Config) -> list[str]:
     for name in ("no:xdist", "no:xdist.looponfail"):
         args.extend(("-p", name))
     for name in opt.plugins:
-        if name in ("burst", "pytest_burst.plugin") or (
-            name.startswith("no:") and not name.startswith("no:xdist")
+        if (
+            name in WORKER_PLUGINS
+            or name in ("burst", "pytest_burst.plugin")
+            or (name.startswith("no:") and not name.startswith("no:xdist"))
         ):
             args.extend(("-p", name))
 
@@ -169,6 +173,7 @@ def _receive(
     started = False
     fallback = None
     completed = 0
+    usage_errors = []
     for line in process.stdout:
         event = json.loads(line)
         if not isinstance(event, dict):
@@ -184,6 +189,10 @@ def _receive(
                 raise ControllerError("coordinator did not exit cleanly after finished")
             if fallback and status:
                 raise ControllerError("coordinator failed while requesting fallback")
+            if usage_errors:
+                if status != pytest.ExitCode.USAGE_ERROR or session.testscollected:
+                    raise ControllerError("inconsistent placement usage error")
+                raise pytest.UsageError(*usage_errors)
             # The runtime reconciles individual tasks. Also check that this
             # final hop delivered every item's reports before claiming success.
             if not status and completed != session.testscollected:
@@ -202,7 +211,11 @@ def _receive(
                 raise ControllerError("invalid fallback message")
             continue
         started = True
-        if kind == "collected":
+        if kind == "usage_error":
+            if not isinstance(event["message"], str):
+                raise ControllerError("invalid usage error")
+            usage_errors.append(event["message"])
+        elif kind == "collected":
             nodeids = event["nodeids"]
             if not isinstance(nodeids, list):
                 raise ControllerError("invalid collection result")
