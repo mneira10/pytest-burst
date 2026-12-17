@@ -1,14 +1,87 @@
-# Measuring time to first setup
+# Benchmarking pytest startup
 
 Run the benchmarks from the repository root with Python 3.10 or newer. The
-generator, runner and tests need no project build. Use a dedicated environment
-so every engine gets the same interpreter and dependencies.
+original comparison harness and its tests need no project build. Use a dedicated
+environment so every engine gets the same interpreter and dependencies.
 
 ```sh
 uv venv --python 3.12.14 benchmarks/.venv
 uv pip sync --python benchmarks/.venv/bin/python benchmarks/requirements.txt
 . benchmarks/.venv/bin/activate
 python -m pytest -q benchmarks
+```
+
+## Local Burst startup benchmark
+
+Use this loop while editing Burst. It measures the full selection from the
+current checkout on one machine. It needs stable Rust and the Python environment
+above. No wheel, CI runner, or network service is needed for a measurement once
+the dependencies are cached.
+
+```sh
+# From the repository root with the benchmark environment active
+python benchmarks/startup.py --output target/start-main
+# Edit the Python or Rust sources, then rerun
+python benchmarks/startup.py --against target/start-main
+# Screen one change quickly, then confirm across more runs and larger suites
+python benchmarks/startup.py --suites tree --repeats 1
+python benchmarks/startup.py --against target/start-main --repeats 8 --output target/start-next
+python benchmarks/startup.py --against target/start-main --large --repeats 1
+```
+
+Each invocation builds the locked release binary incrementally and copies it
+and the current Python package before timing. Local edits count. Use a fresh
+`--output` directory to save the candidate in `build/` with `results.json`,
+including build hashes, machine details, options, per-worker timings, counts,
+and the summary. With `--against`, only use trusted local output. The runner
+executes the saved build again on the same workloads, alternating which build
+runs first. Both copies begin with empty Burst bytecode caches. Leave the
+machine idle and run one benchmark at a time.
+
+The default is three rounds of `pytest -n auto --dist=worksteal` on four
+workers. Use `--workers` to change the count. Each sample gets new processes,
+suite files, probe, home and caches. Installed dependencies, OS caches and Burst
+bytecode may be warm. The probe and Burst plugin load explicitly with autoload
+disabled. The harness sets `PYTEST_BURST_EXECUTABLE` to the copied binary.
+The timeout defaults to 600 seconds per invocation.
+
+| Shape | Weight | Default full run | `--large` full run |
+| --- | ---: | --- | --- |
+| `wide` | 40% | 192 files, 576 tests in one directory | 2,048 files, 6,144 tests |
+| `tree` | 40% | Same tests across 48 directories with unrelated Markdown and JSON files | 512 test directories, 6,144 tests |
+| `params` | 20% | 20 modules with 64 cases each | 20 modules with 5,000 cases each |
+
+**Lower scores are better.** For each launch, measure elapsed time from just
+before process creation to each worker's first `pytest_runtest_call` hook,
+after setup. Average the mean and the maximum of those times with equal
+weight. This charges for every waiting worker and gives extra weight to the
+last worker to start. Take the weighted mean across shapes within a round,
+renormalizing the weights when using `--suites`. File discovery gets 80% of
+the default weight. Report the median round score and its median absolute
+deviation (MAD). A negative comparison means the candidate started faster.
+Single rounds are useful for screening only. Confirm small differences with
+more paired rounds, including the large workloads.
+
+The table shows medians in milliseconds. `controller` is launch to controller
+session start. `workers` averages the time from that point to each worker
+session start, including preflight, process launch and pytest initialization.
+`first`, `mean` and `all` measure launch to the earliest,
+average and latest worker's first call. `pickup` averages the interval from
+each worker's own session start to its first call, including scheduling,
+collection and fixture setup. `exit` includes all execution, reporting and
+shutdown. Inspect it for throughput regressions. Neither suite generation
+nor validation counts toward these times.
+
+Every trial runs to completion. The generated node IDs must each execute
+once with passing setup, call and teardown reports on the workers and matching
+reports in the controller. Every requested worker must execute a test. A
+fallback, idle worker, failed test or invalid trace aborts the run without
+a score. Use fewer workers if the suite is too small. The generator tests
+check the default node sets against serial pytest outside the iteration loop.
+
+## Comparing engines and suite growth
+
+```sh
 python benchmarks/bench.py --suites light --repeats 1 --extra-tests 10 \
     --output benchmarks/results/smoke
 ```

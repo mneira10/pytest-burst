@@ -163,8 +163,10 @@ or generate parameters based on other files.
 ## Contributor roadmap
 
 The [acceptance tests](tests/acceptance/README.md) compare runs with pytest
-and xdist. The [benchmark harness](benchmarks/README.md) measures time to
-first setup and total runtime. Burst comparisons currently require cold runs.
+and xdist. The [local startup benchmark](benchmarks/README.md#local-burst-startup-benchmark)
+measures how quickly every worker reaches its first test and compares local
+edits against a saved build. The [engine comparison](benchmarks/README.md#comparing-engines-and-suite-growth)
+measures time to first setup and total runtime. Burst comparisons require cold runs.
 
 ### Local execution and compatibility
 
