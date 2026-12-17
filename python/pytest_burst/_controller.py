@@ -77,6 +77,17 @@ def _worker_args(config: pytest.Config) -> list[str]:
         ):
             args.extend(("-p", name))
 
+    # Let pytest-socket apply its own marker, fixture and option precedence.
+    if config.pluginmanager.hasplugin("socket"):
+        if opt.disable_socket:
+            args.append("--disable-socket")
+        if opt.force_enable_socket:
+            args.append("--force-enable-socket")
+        if opt.allow_unix_socket:
+            args.append("--allow-unix-socket")
+        if opt.allow_hosts is not None:
+            args.append(f"--allow-hosts={opt.allow_hosts}")
+
     for dest, flag in (
         ("keyword", "-k"),
         ("markexpr", "-m"),
