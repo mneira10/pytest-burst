@@ -84,20 +84,27 @@ impl Patterns {
         if self.norecursedirs.iter().any(|p| p.matches(&name)) {
             return Ok(true);
         }
-        if !self.collect_in_virtualenv {
-            for marker in ["pyvenv.cfg", "conda-meta/history"] {
-                let marker = path.join(marker);
-                match fs::metadata(&marker) {
-                    Ok(info) if info.is_file() => return Ok(true),
-                    Ok(_) => {}
-                    // A plain file named conda-meta cannot contain history.
-                    Err(err) if err.kind() == ErrorKind::NotFound => continue,
-                    Err(err) if err.kind() == ErrorKind::NotADirectory => continue,
-                    Err(err) => return Err(err).at(&marker),
-                }
+        if self.collect_in_virtualenv {
+            return Ok(false);
+        }
+        let marker = path.join("pyvenv.cfg");
+        let pyvenv = fs::metadata(&marker);
+        if pyvenv.as_ref().is_ok_and(|info| info.is_file()) {
+            return Ok(true);
+        }
+        // Like pytest's _in_venv, a failed probe alone is not evidence of
+        // a venv. The walk still reports errors reading unignored entries.
+        if !path.join("conda-meta/history").is_file() {
+            return Ok(false);
+        }
+        // Depending on the Python version an error on the first probe can
+        // prevent pytest reaching the second. Never silently drop tests.
+        if let Err(err) = pyvenv {
+            if !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+                return Err(err).at(&marker);
             }
         }
-        Ok(false)
+        Ok(true)
     }
 
     pub(super) fn python_file(&self, path: &Path) -> Result<bool, DiscoveryError> {

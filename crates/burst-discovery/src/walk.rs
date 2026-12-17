@@ -33,7 +33,7 @@ impl Entries {
                 let mut name = entry.file_name();
                 // No directory entry has an empty name. Give pytest's
                 // package initializer the smallest possible native key.
-                if name == "__init__.py" {
+                if name == "__init__.py" && entry.file_type().is_ok_and(|kind| kind.is_file()) {
                     name.clear();
                 }
                 (name, i)

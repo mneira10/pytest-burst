@@ -95,6 +95,49 @@ fn traversal_resumes_siblings_after_empty_and_nested_directories() {
 }
 
 #[test]
+fn an_initializer_directory_does_not_make_a_package() {
+    let suite = Suite::new(&["0_test.py", "__init__.py/test_nested.py"]);
+    assert_eq!(
+        suite.names(suite.config(&[])),
+        ["0_test.py", "__init__.py/test_nested.py"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ignored_venv_marker_errors_do_not_abort_a_late_directory() {
+    use std::os::unix::fs::symlink;
+
+    let suite = Suite::new(&["zz/test_last.py"]);
+    let mut expected = Vec::new();
+    for index in 0..64 {
+        let name = format!("test_{index:02}.py");
+        suite.write(&name, "");
+        expected.push(name);
+    }
+    expected.push("zz/test_last.py".into());
+    fs::create_dir(suite.0.join("zz/conda-meta")).unwrap();
+    for (marker, ignored) in [
+        ("zz/conda-meta/history", "zz/conda-meta"),
+        ("zz/pyvenv.cfg", "zz/pyvenv.cfg"),
+    ] {
+        let link = suite.0.join(marker);
+        symlink(link.file_name().unwrap(), &link).unwrap();
+        let mut config = suite.config(&[]);
+        config.ignore = vec![ignored.into()];
+        assert_eq!(suite.names(config), expected);
+
+        // Unignored loops still surface when visiting the entry itself.
+        let scan = discover(suite.config(&[])).unwrap();
+        assert!(matches!(
+            scan.last(),
+            Some(Err(DiscoveryError::Io { path, .. })) if path == link
+        ));
+        fs::remove_file(link).unwrap();
+    }
+}
+
+#[test]
 fn wide_packages_keep_initializer_first_and_native_order_across_subdirectories() {
     let suite = Suite::new(&[
         "0.py",
