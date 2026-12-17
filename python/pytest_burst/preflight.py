@@ -11,6 +11,8 @@ from __future__ import annotations
 import glob
 import os
 import stat
+from collections.abc import Iterable
+from contextlib import AbstractContextManager, nullcontext
 from fnmatch import fnmatch
 from functools import lru_cache
 from itertools import pairwise
@@ -35,6 +37,7 @@ _TRUSTED_MODULES = {
 }
 _PER_TEST_HOOKS = {"pytest_generate_tests", "pytest_make_parametrize_id"}
 _VENV_MARKERS = ("pyvenv.cfg", os.path.join("conda-meta", "history"))
+_VENV_NAMES = tuple(marker.partition(os.sep)[0] for marker in _VENV_MARKERS)
 
 _FULL_RUN_OPTIONS = (
     "--collect-only",
@@ -244,8 +247,43 @@ def _maybe_venv(directory: str) -> bool:
     return False
 
 
+def _directory_entries(
+    config: pytest.Config, directory: str, check_venv: bool
+) -> AbstractContextManager[Iterable[os.DirEntry[str]]]:
+    if not check_venv:
+        return os.scandir(directory)
+    # Rule out both markers before processing even one conftest or duplicate.
+    # Only trust a complete ASCII listing, accounting for case-insensitive
+    # volumes. Bound the buffer and stream larger directories as before.
+    if os.name == "posix":
+        try:
+            with os.scandir(directory) as entries:
+                children = []
+                for entry in entries:
+                    name = entry.name
+                    if (
+                        len(children) == 128
+                        or not name.isascii()
+                        or name.lower() in _VENV_NAMES
+                    ):
+                        break
+                    children.append(entry)
+                else:
+                    return nullcontext(children)
+        except (OSError, UnicodeError):
+            # A marker can be accessible even when the listing is not.
+            if pytest_ignore_collect(collection_path=Path(directory), config=config):
+                return nullcontext(())
+            raise
+    if _maybe_venv(directory) and pytest_ignore_collect(
+        collection_path=Path(directory), config=config
+    ):
+        return nullcontext(())
+    return os.scandir(directory)
+
+
 def _directory_reason(
-    config: pytest.Config, pending: list[str], names: dict[str, str | None]
+    config: pytest.Config, roots: list[str], names: dict[str, str | None]
 ) -> str | None:
     """Check selected trees once. Leave ordinary file matching to Rust."""
     manager = config.pluginmanager
@@ -271,9 +309,11 @@ def _directory_reason(
         # Leave path patterns and per-file ignores to _import_collision.
         return any("/" in p or os.sep in p or fnmatch(name, p) for p in python_files)
 
+    # Explicit roots bypass pytest_ignore_collect, including venv detection.
+    pending = [(root, False) for root in roots]
     while pending:
-        directory = pending.pop()
-        with os.scandir(directory) as entries:
+        directory, check_venv = pending.pop()
+        with _directory_entries(config, directory, check_venv) as entries:
             for entry in entries:
                 name = entry.name
                 if not name.isascii():
@@ -323,7 +363,6 @@ def _directory_reason(
                     or excluded_name(name)
                     or (ignored and os.path.normcase(entry.path) in ignored)
                     or (globs and any(fnmatch(entry.path, p) for p in globs))
-                    or _maybe_venv(entry.path)
                 )
                 if needs_check and pytest_ignore_collect(
                     collection_path=Path(entry.path), config=config
@@ -334,7 +373,7 @@ def _directory_reason(
                 if ambiguous:
                     return f"ambiguous pytest path {entry.path}"
                 if is_dir:
-                    pending.append(entry.path)
+                    pending.append((entry.path, not needs_check))
                 else:
                     # Rust also rejects these with -p no:doctest.
                     return f"possible doctest {entry.path}"
