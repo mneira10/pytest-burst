@@ -1,0 +1,228 @@
+"""The one-request JSON-lines bridge between pytest and the native scheduler."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from contextlib import suppress
+from typing import Any
+
+import pytest
+
+
+class ControllerError(Exception):
+    """An unsafe or incomplete run. Never retry these tests locally."""
+
+
+def _worker_args(config: pytest.Config) -> list[str]:
+    """Reconstruct worker options from pytest's effective configuration."""
+    opt = config.option
+    # The controller already expanded addopts. Reading it again would, among
+    # other things, let every worker overwrite the controller's JUnit file.
+    args = ["--rootdir", str(config.rootpath), "-o", "addopts="]
+    if config.inipath is not None:
+        args.extend(("-c", str(config.inipath)))
+    for override in opt.override_ini or ():
+        if override.partition("=")[0].strip() != "addopts":
+            args.extend(("-o", override))
+
+    for name in ("no:xdist", "no:xdist.looponfail"):
+        args.extend(("-p", name))
+    for name in opt.plugins:
+        if name in ("burst", "pytest_burst.plugin") or (
+            name.startswith("no:") and not name.startswith("no:xdist")
+        ):
+            args.extend(("-p", name))
+
+    for dest, flag in (
+        ("keyword", "-k"),
+        ("markexpr", "-m"),
+        ("confcutdir", "--confcutdir"),
+        ("importmode", "--import-mode"),
+        ("assertmode", "--assert"),
+        ("capture", "--capture"),
+        ("tbstyle", "--tb"),
+        ("log_level", "--log-level"),
+        ("log_format", "--log-format"),
+        ("log_date_format", "--log-date-format"),
+    ):
+        if value := config.getoption(dest, default=None):
+            args.append(f"{flag}={value}")
+    for dest, flag in (
+        ("pythonwarnings", "-W"),
+        ("deselect", "--deselect"),
+        ("logger_disable", "--log-disable"),
+    ):
+        for value in config.getoption(dest, default=None) or ():
+            args.append(f"{flag}={value}")
+    for dest, flag in (
+        ("disable_plugin_autoload", "--disable-plugin-autoload"),
+        ("noconftest", "--noconftest"),
+        ("strict", "--strict"),
+        ("strict_config", "--strict-config"),
+        ("strict_markers", "--strict-markers"),
+        ("showlocals", "--showlocals"),
+        ("fulltrace", "--full-trace"),
+        ("runxfail", "--runxfail"),
+    ):
+        if config.getoption(dest, default=False):
+            args.append(flag)
+    return args
+
+
+def _request(config: pytest.Config, workers: int, uid: str) -> dict[str, Any]:
+    return {
+        "type": "run",
+        "python": sys.executable,
+        "workers": workers,
+        "dist": config.option.dist,
+        "testrun_uid": uid,
+        "paths": config.args,
+        "args": _worker_args(config),
+        "maxfail": config.option.maxfail or 0,
+        "python_files": config.getini("python_files"),
+        "norecursedirs": config.getini("norecursedirs"),
+        "ignore": config.option.ignore or [],
+        "ignore_glob": config.option.ignore_glob or [],
+    }
+
+
+def _replay(
+    session: pytest.Session, event: dict[str, Any]
+) -> pytest.TestReport | pytest.CollectReport:
+    hook = session.config.hook
+    report = hook.pytest_report_from_serializable(
+        config=session.config, data=event["data"]
+    )
+    if report is None:
+        raise ControllerError("could not deserialize worker report")
+    report.worker_id = event["worker_id"]
+    # JSON turns tuples into arrays. Pytest expects a tuple for skipped tests.
+    if isinstance(report.longrepr, list):
+        report.longrepr = tuple(report.longrepr)
+    report.sections = [tuple(section) for section in report.sections]
+
+    if event["type"] == "collect_report" and isinstance(report, pytest.CollectReport):
+        hook.pytest_collectreport(report=report)
+    elif event["type"] == "report" and isinstance(report, pytest.TestReport):
+        report.location = tuple(report.location)
+        report.user_properties = [tuple(pair) for pair in report.user_properties]
+        if "item_index" in event:
+            report.item_index = event["item_index"]
+        if report.when == "setup":
+            hook.pytest_runtest_logstart(nodeid=report.nodeid, location=report.location)
+        hook.pytest_runtest_logreport(report=report)
+        if report.when == "teardown":
+            hook.pytest_runtest_logfinish(
+                nodeid=report.nodeid, location=report.location
+            )
+    else:
+        raise ControllerError("unexpected worker report type")
+    return report
+
+
+def _receive(
+    session: pytest.Session, process: subprocess.Popen[str]
+) -> tuple[int, str | None]:
+    assert process.stdout is not None
+    started = False
+    fallback = None
+    completed = 0
+    for line in process.stdout:
+        event = json.loads(line)
+        if not isinstance(event, dict):
+            raise ControllerError("expected a coordinator event")
+        kind = event["type"]
+        if kind == "error":
+            raise ControllerError(event["message"])
+        if kind == "finished":
+            status = event["exitstatus"]
+            if type(status) is not int or not 0 <= status <= 255:
+                raise ControllerError("invalid coordinator exit status")
+            if process.wait(timeout=5) or process.stdout.read():
+                raise ControllerError("coordinator did not exit cleanly after finished")
+            if fallback and status:
+                raise ControllerError("coordinator failed while requesting fallback")
+            # The runtime reconciles individual tasks. Also check that this
+            # final hop delivered every item's reports before claiming success.
+            if not status and completed != session.testscollected:
+                raise ControllerError(
+                    f"received {completed} final reports for "
+                    f"{session.testscollected} selected tests"
+                )
+            return status, fallback
+        if fallback:
+            raise ControllerError("unexpected event after fallback")
+        if kind == "fallback":
+            if started:
+                raise ControllerError("refusing to fall back after work started")
+            fallback = event["message"]
+            if not isinstance(fallback, str) or not fallback:
+                raise ControllerError("invalid fallback message")
+            continue
+        started = True
+        if kind == "collected":
+            nodeids = event["nodeids"]
+            if not isinstance(nodeids, list):
+                raise ControllerError("invalid collection result")
+            session.testscollected += len(nodeids)
+        elif kind in ("report", "collect_report"):
+            if _replay(session, event).when == "teardown":
+                completed += 1
+        elif kind not in ("ready", "done"):
+            raise ControllerError(f"unexpected coordinator event {kind!r}")
+    raise ControllerError("coordinator exited without a finished event")
+
+
+def _cancel(process: subprocess.Popen[str]) -> None:
+    # The coordinator owns orderly worker shutdown. Bound the wait even on a
+    # second Ctrl-C or a wedged worker.
+    try:
+        if process.poll() is None:
+            process.send_signal(
+                signal.SIGINT if os.name == "posix" else signal.CTRL_BREAK_EVENT
+            )
+            process.wait(timeout=5)
+    except (KeyboardInterrupt, OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        with suppress(ProcessLookupError):
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        process.wait()
+
+
+def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | None]:
+    """Run once. Only an explicit pre-dispatch fallback permits local pytest."""
+    config = session.config
+    executable = os.environ.get("PYTEST_BURST_EXECUTABLE") or "burst"
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    request = _request(config, workers, uid)
+    try:
+        with subprocess.Popen(
+            [executable, "--controller"],
+            cwd=config.invocation_params.dir,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            start_new_session=os.name == "posix",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        ) as process:
+            try:
+                assert process.stdin is not None
+                with process.stdin:
+                    process.stdin.write(json.dumps(request) + "\n")
+                return _receive(session, process)
+            except BaseException:
+                _cancel(process)
+                raise
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError) as exc:
+        raise ControllerError(f"{executable} --controller failed: {exc}") from exc

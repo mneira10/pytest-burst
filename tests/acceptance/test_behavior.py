@@ -1,0 +1,239 @@
+"""Compare public pytest behavior against the same small projects and oracles."""
+
+import pytest
+
+from .project import BURST, SERIAL, XDIST, run
+
+
+@pytest.mark.parametrize("runner", [SERIAL, XDIST, *BURST])
+@pytest.mark.parametrize("failing", [False, True], ids=["pass", "fail"])
+def test_outcomes(tmp_path, runner, failing):
+    files = {
+        "test_results.py": """
+            import pytest
+            from probe import record
+
+            def test_pass(request):
+                record(request)
+
+            def test_skip(request):
+                record(request)
+                pytest.skip("unavailable")
+
+            def test_expected(request):
+                record(request)
+                pytest.xfail("known issue")
+        """,
+    }
+    names = ["test_pass", "test_skip", "test_expected"]
+    expected = [f"test_results.py::{name}" for name in names]
+    if failing:
+        files["test_failure.py"] = """
+            from probe import record
+
+            def test_failure(request):
+                record(request)
+                print("captured from failing test")
+                assert 3 == 4
+        """
+        expected.append("test_failure.py::test_failure")
+    result = run(tmp_path, runner, files)
+    result.check(1 if failing else 0, expected)
+    if runner in BURST:
+        assert all(e.worker for e in result.events)
+    for outcome in ("1 passed", "1 skipped", "1 xfailed"):
+        assert outcome in result.output
+    if failing:
+        for detail in (
+            "1 failed",
+            "test_failure.py::test_failure",
+            "assert 3 == 4",
+            "captured from failing test",
+        ):
+            assert detail in result.output
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_session_fixture_survives_file_boundaries(tmp_path, runner):
+    files = {
+        "conftest.py": """
+            import pytest
+            from probe import record
+
+            @pytest.fixture(scope="session")
+            def store(request):
+                record(request, "open")
+                yield
+                record(request, "close")
+        """,
+    }
+    for i in range(3):
+        files[f"test_part_{i}.py"] = """
+            from probe import record
+
+            def test_part(request, store):
+                record(request)
+        """
+    result = run(tmp_path, runner, files)
+    result.check(0, [f"test_part_{i}.py::test_part" for i in range(3)])
+    if runner in BURST:
+        assert all(e.worker for e in result.events)
+    pids = {e.pid for e in result.events}
+    assert len(pids) <= 2
+    for pid in pids:
+        phases = [e.phase for e in result.events if e.pid == pid]
+        assert phases[0] == "open"
+        assert set(phases[1:-1]) == {"call"}
+        assert phases[-1] == "close"
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_fail_fast_runs_finalizer(tmp_path, runner):
+    files = {
+        "test_stop.py": """
+            import pytest
+            from probe import record
+
+            @pytest.fixture
+            def resource(request):
+                yield
+                record(request, "teardown")
+
+            def test_fail(request, resource):
+                record(request)
+                pytest.fail("stop here")
+
+            def test_unreached(request):
+                record(request)
+        """,
+    }
+    result = run(tmp_path, runner, files, "-x")
+    result.check(1, ["test_stop.py::test_fail"])
+    assert [e.phase for e in result.events] == ["call", "teardown"]
+    assert "stop here" in result.output
+
+
+SELECTION = {
+    "pytest.ini": """
+        [pytest]
+        testpaths = suite
+        markers =
+            chosen: selected by marker
+        addopts = --strict-markers
+    """,
+    "test_decoy.py": """
+        raise RuntimeError("ignored testpaths")
+    """,
+    "suite/conftest.py": """
+        import pytest
+        from probe import record
+
+        @pytest.fixture
+        def price(request):
+            record(request, "setup")
+            yield 7
+            record(request, "teardown")
+    """,
+    "suite/test_cart.py": """
+        import pytest
+        from probe import record
+
+        def pytest_generate_tests(metafunc):
+            if "quantity" in metafunc.fixturenames:
+                metafunc.parametrize("quantity", [1, 2], ids=["single", "pair"])
+
+        @pytest.mark.chosen
+        def test_checkout(request, price, quantity):
+            record(request)
+            assert price * quantity in (7, 14)
+    """,
+    "suite/test_stock.py": """
+        from probe import record
+
+        def test_stock(request, price):
+            record(request)
+            assert price == 7
+    """,
+}
+SINGLE = "suite/test_cart.py::test_checkout[single]"
+PAIR = "suite/test_cart.py::test_checkout[pair]"
+STOCK = "suite/test_stock.py::test_stock"
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ((), [SINGLE, PAIR, STOCK]),
+        (("suite/test_cart.py",), [SINGLE, PAIR]),
+        ((PAIR,), [PAIR]),
+        (("-k", "single or stock"), [SINGLE, STOCK]),
+        (("-m", "chosen"), [SINGLE, PAIR]),
+        (("-k", "absent"), []),
+    ],
+    ids=["config", "path", "node", "keyword", "mark", "empty"],
+)
+def test_selection_and_fixtures(tmp_path, runner, args, expected):
+    result = run(tmp_path, runner, SELECTION, *args)
+    result.check(0 if expected else 5, expected)
+    assert {e.nodeid for e in result.events} == set(expected)
+    for nodeid in expected:
+        events = [e for e in result.events if e.nodeid == nodeid]
+        assert [e.phase for e in events] == ["setup", "call", "teardown"]
+        assert len({e.pid for e in events}) == 1
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_collect_only(tmp_path, runner):
+    result = run(tmp_path, runner, SELECTION, "--collect-only", "-q")
+    result.check(0, [])
+    assert not result.events
+    for nodeid in (SINGLE, PAIR, STOCK):
+        assert result.output.splitlines().count(nodeid) == 1
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_cross_file_deselection(tmp_path, runner):
+    files = {
+        "conftest.py": """
+            from pathlib import Path
+
+            def pytest_collection_modifyitems(config, items):
+                if any(item.name == "test_trigger" for item in items):
+                    drop = [i for i in items if i.name == "test_target"]
+                    if drop:
+                        Path("saw-both").touch()
+                        items[:] = [i for i in items if i not in drop]
+                        config.hook.pytest_deselected(items=drop)
+        """,
+        "test_a.py": """
+            from probe import record
+
+            def test_target(request):
+                record(request)
+                assert False, "deselected by another file"
+        """,
+        "test_z.py": """
+            from pathlib import Path
+            from probe import record
+
+            def test_trigger(request):
+                record(request)
+                assert Path("saw-both").exists()
+        """,
+    }
+    result = run(tmp_path, runner, files)
+    result.check(0, ["test_z.py::test_trigger"])
+    assert result.events[0].worker is None
+    assert "1 deselected" in result.output
+    if runner in BURST:
+        assert "pytest_collection_modifyitems" in result.output
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_collection_error(tmp_path, runner):
+    files = {"test_bad.py": 'raise RuntimeError("cannot import suite")'}
+    result = run(tmp_path, runner, files)
+    result.check(2, [])
+    assert "test_bad.py" in result.output
+    assert "RuntimeError: cannot import suite" in result.output

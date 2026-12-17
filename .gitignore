@@ -1,0 +1,16 @@
+# Rust workspace. Track the root Cargo.lock for reproducible binary builds.
+target/
+/crates/*/Cargo.lock
+
+# Python environments and build output
+.venv/
+/dist/
+/build/
+*.egg-info/
+__pycache__/
+*.py[cod]
+
+# Test and lint caches
+.pytest_cache/
+.ruff_cache/
+.coverage

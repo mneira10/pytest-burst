@@ -1,0 +1,265 @@
+"""Persistent pytest subprocess. Run with ``python -m pytest_burst.worker``."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import traceback
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Any, TextIO
+
+import pytest
+from _pytest.main import wrap_session
+from pytest import ExitCode
+
+
+class _NextFile(pytest.Item):
+    """A nextitem sharing only the Session, never collected or executed."""
+
+    def runtest(self) -> None:
+        raise AssertionError("file boundary cannot be executed")
+
+
+class Worker:
+    def __init__(self, commands: TextIO, events: TextIO) -> None:
+        self.commands = commands
+        self.events = events
+        self.config: pytest.Config
+        self.task_id: int
+        self.item_index: int
+        self.collect_reports: list[dict[str, Any]] = []
+        self.directories: dict[Path, pytest.Directory] = {}
+        self.shutdown_status: int | None = None
+        self.error: str | None = None
+
+    def receive(self) -> dict[str, Any]:
+        line = self.commands.readline()
+        if not line:
+            raise EOFError("controller disconnected before shutdown")
+        if not line.endswith("\n"):
+            raise EOFError("incomplete command")
+        message = json.loads(line)
+        if not isinstance(message, dict):
+            raise TypeError("expected a JSON object")
+        return message
+
+    def send(self, kind: str, **fields: Any) -> None:
+        line = json.dumps({"type": kind, **fields}, allow_nan=False)
+        self.events.write(line + "\n")
+        self.events.flush()
+
+    def start(self) -> None:
+        init = self.receive()
+        args = init.get("args")
+        if (
+            init.get("type") != "init"
+            or not isinstance(args, list)
+            or not all(isinstance(arg, str) for arg in args)
+        ):
+            raise ValueError("expected init with a list of pytest arguments")
+
+        # The controller already expanded PYTEST_ADDOPTS into the worker args.
+        os.environ.pop("PYTEST_ADDOPTS", None)
+        os.environ["PYTEST_BURST_WORKER"] = "1"
+        for name in ("xdist", "xdist.plugin", "xdist.looponfail"):
+            args.extend(["-p", f"no:{name}"])
+        status = pytest.main(args, plugins=[self])
+        # Test failures were already delivered in done. A premature exit, even
+        # pytest.exit(returncode=0), or changed status during shutdown is fatal.
+        if status != self.shutdown_status:
+            raise RuntimeError(
+                self.error or f"unexpected pytest exit (status {status})"
+            )
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_load_initial_conftests(self, early_config: pytest.Config) -> None:
+        early_config.workerinput = {
+            "workerid": os.environ.get("PYTEST_XDIST_WORKER", "gw0"),
+            "workercount": int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1")),
+            "testrunuid": os.environ.get("PYTEST_XDIST_TESTRUNUID", ""),
+        }
+        early_config.workeroutput = {}
+        pm = early_config.pluginmanager
+        # Source checkouts and --disable-plugin-autoload may lack the pytest11
+        # registration. Leave missing plugins optional, but propagate import errors.
+        if (
+            not pm.hasplugin("burst")
+            and not pm.is_blocked("burst")
+            and find_spec("pytest_burst.plugin") is not None
+        ):
+            pm.import_plugin("pytest_burst.plugin")
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_cmdline_main(self, config: pytest.Config) -> int:
+        self.config = config
+        # Keep the terminal plugin's CLI options, but leave reporting to the
+        # controller. wrap_session owns configuration, session hooks and cleanup.
+        config.pluginmanager.set_blocked("terminalreporter")
+        return wrap_session(config, self.serve)
+
+    def pytest_internalerror(self, excinfo: pytest.ExceptionInfo) -> None:
+        self.error = excinfo.exconly()
+
+    def pytest_keyboard_interrupt(self, excinfo: pytest.ExceptionInfo) -> None:
+        self.error = excinfo.exconly()
+
+    def serve(self, config: pytest.Config, session: pytest.Session) -> int:
+        seen: set[int] = set()
+        status = ExitCode.OK
+        self.send("ready")
+        while True:
+            command = self.receive()
+            if command.get("type") == "shutdown":
+                if not status and not session.testscollected:
+                    status = ExitCode.NO_TESTS_COLLECTED
+                self.shutdown_status = status
+                return status
+            task_id, path = command.get("task_id"), command.get("path")
+            if (
+                command.get("type") != "run"
+                or type(task_id) is not int
+                or not isinstance(path, str)
+                or not path
+                or Path(path.partition("::")[0]).is_dir()
+            ):
+                raise ValueError(
+                    "expected shutdown or run with integer task_id and file path"
+                )
+            if task_id in seen:
+                raise ValueError(f"duplicate task_id {task_id}")
+            if session.shouldfail or session.shouldstop:
+                raise RuntimeError(session.shouldfail or session.shouldstop)
+            seen.add(task_id)
+            self.task_id = task_id
+            result = self.run_task(session, path)
+            self.send("done", task_id=task_id, exitstatus=result)
+            if result != ExitCode.NO_TESTS_COLLECTED:
+                status = max(status, result)
+
+    def run_task(self, session: pytest.Session, path: str) -> ExitCode:
+        config = session.config
+        config.args = [path]
+        config.option.file_or_dir = [path]
+        self.collect_reports.clear()
+        previous_count = session.testscollected
+        previous_failures = session.testsfailed
+        session.testscollected = 0
+        session.items = []
+        status = ExitCode.OK
+        try:
+            config.hook.pytest_collection(session=session)
+        except pytest.UsageError as exc:
+            for message in exc.args:
+                print(f"ERROR: {message}", file=sys.stderr, flush=True)
+            status = ExitCode.USAGE_ERROR
+        else:
+            if (
+                session.testsfailed > previous_failures
+                and not config.option.continue_on_collection_errors
+            ):
+                status = ExitCode.INTERRUPTED
+
+        selected = session.items if status == ExitCode.OK else []
+        self.send(
+            "collected",
+            task_id=self.task_id,
+            nodeids=[item.nodeid for item in selected],
+        )
+        for data in self.collect_reports:
+            self.send("collect_report", task_id=self.task_id, data=data)
+        if status == ExitCode.OK:
+            config.hook.pytest_runtestloop(session=session)
+            if session.testsfailed > previous_failures or session.shouldfail:
+                status = ExitCode.TESTS_FAILED
+            elif session.shouldstop:
+                status = ExitCode.INTERRUPTED
+            elif not selected:
+                status = ExitCode.NO_TESTS_COLLECTED
+        session.testscollected += previous_count
+        return status
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_collect_directory(self, path: Path):
+        # pytest >= 9.1 associates conftest fixtures with the Directory object.
+        # Reuse it across collections while still letting pytest discover files.
+        directory = yield
+        if directory is not None:
+            return self.directories.setdefault(path, directory)
+        return None
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_collection_finish(self, session: pytest.Session):
+        # Newer pytest clears unvisited initial conftests here. They may be
+        # needed by later assignments, e.g. a second testpaths directory.
+        manager = session.config.pluginmanager.get_plugin("funcmanage")
+        pending = getattr(manager, "_pending_conftests", None)
+        unvisited = pending.copy() if pending else {}
+        result = yield
+        if unvisited:
+            pending.update(unvisited)
+        return result
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtestloop(self, session: pytest.Session) -> bool:
+        if session.config.option.collectonly:
+            return True
+        # The next file isn't assigned until after done. Passing None would
+        # finalize session fixtures on every file. pytest_sessionfinish tears
+        # down the remaining session scope on shutdown.
+        boundary = _NextFile.from_parent(session, name="<next file>")
+        items = session.items
+        for index, item in enumerate(items):
+            self.item_index = index
+            nextitem = items[index + 1] if index + 1 < len(items) else boundary
+            session.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
+            if session.shouldfail or session.shouldstop:
+                break
+        return True
+
+    def serialize(
+        self, report: pytest.TestReport | pytest.CollectReport
+    ) -> dict[str, Any]:
+        return self.config.hook.pytest_report_to_serializable(
+            config=self.config, report=report
+        )
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if not report.passed:
+            self.collect_reports.append(self.serialize(report))
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        self.send(
+            "report",
+            task_id=self.task_id,
+            item_index=self.item_index,
+            data=self.serialize(report),
+        )
+
+
+def main() -> int:
+    # Keep private, non-inheritable descriptors for IPC. Pytest's fd capture,
+    # -s, os.write(), native extensions and subprocesses all use the public fds.
+    with (
+        os.fdopen(os.dup(0), "r", encoding="utf-8") as commands,
+        os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n") as events,
+    ):
+        with open(os.devnull, "rb") as devnull:
+            os.dup2(devnull.fileno(), 0)
+        os.dup2(2, 1)
+        worker = Worker(commands, events)
+        try:
+            worker.start()
+        # pytest outcomes and interrupts also need a fatal protocol event.
+        except BaseException as exc:  # noqa: BLE001
+            traceback.print_exc()
+            worker.send("error", message=f"{type(exc).__name__}: {exc}")
+            return 1
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,324 @@
+"""Exercise preflight in fresh pytest processes before real collection."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+# Stand in for the controller only. Pytest loads the project's actual config,
+# conftests and plugins, and can continue with its normal collection on fallback.
+_CONTROLLER = """
+import json
+from pathlib import Path
+import sys
+from types import ModuleType
+
+import pytest
+from pytest_burst.preflight import fallback_reason
+
+def pytest_addoption(parser):
+    group = parser.getgroup("burst")
+    group._addoption("-n")
+    group.addoption("--dist")
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart(session):
+    reason = fallback_reason(session.config)
+    Path("decision.json").write_text(json.dumps(reason))
+    if reason is None or sys.argv[1] != "run":
+        pytest.exit("Preflight complete", returncode=0)
+
+controller = ModuleType("pytest_burst.plugin")
+controller.pytest_addoption = pytest_addoption
+controller.pytest_sessionstart = pytest_sessionstart
+sys.exit(pytest.main(sys.argv[2:], plugins=[controller]))
+"""
+
+
+def decide(
+    project: Path, *args: str, run_fallback: bool = False, plugins: str = ""
+) -> str | None:
+    decision = project / "decision.json"
+    decision.unlink(missing_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    if plugins:
+        env["PYTEST_PLUGINS"] = plugins
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "python")
+    result = subprocess.run(
+        [sys.executable, "-c", _CONTROLLER, "run" if run_fallback else "stop", *args],
+        env=env,
+        cwd=project,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(decision.read_text())
+
+
+def write(path: Path, source: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(source))
+
+
+def test_two_files_with_fixtures_and_parameters(tmp_path):
+    write(tmp_path / "pytest.ini", "[pytest]\ntestpaths = tests\n")
+    write(
+        tmp_path / "tests/conftest.py",
+        """
+        from pathlib import Path
+        import pytest
+        with Path("imports").open("a") as log:
+            log.write("loaded")
+
+        @pytest.fixture(scope="session")
+        def offset():
+            return 2
+
+        def pytest_generate_tests(metafunc):
+            if "number" in metafunc.fixturenames:
+                metafunc.parametrize("number", [3, 4])
+        """,
+    )
+    for name in ("test_a.py", "b_test.py"):
+        write(
+            tmp_path / "tests" / name,
+            """
+            from pathlib import Path
+            import pytest
+            Path("collected").touch()
+
+            @pytest.mark.parametrize("value", [1, 2])
+            def test_sum(value, number, offset):
+                assert number + offset > value
+            """,
+        )
+    write(tmp_path / "other/conftest.py", "raise AssertionError('unselected')")
+    assert decide(tmp_path, "-n", "auto", "--dist=worksteal") is None
+    assert (tmp_path / "imports").read_text() == "loaded"
+    assert not (tmp_path / "collected").exists()
+
+
+@pytest.mark.parametrize("location", ["conftest.py", "suite/deep/conftest.py"])
+def test_cross_file_deselection_runs_once_under_regular_pytest(tmp_path, location):
+    write(
+        tmp_path / location,
+        """
+        from pathlib import Path
+        with Path("imports").open("a") as log:
+            log.write("loaded")
+
+        def pytest_collection_modifyitems(config, items):
+            if any(item.name == "test_keep" for item in items):
+                excluded = [item for item in items if item.name == "test_exclude"]
+                config.hook.pytest_deselected(items=excluded)
+                items[:] = [item for item in items if item not in excluded]
+        """,
+    )
+    write(tmp_path / "test_a.py", "def test_exclude(): assert False")
+    write(
+        tmp_path / "suite/deep/test_b.py",
+        """
+        from pathlib import Path
+        def test_keep():
+            assert Path("decision.json").exists()
+            with Path("ran").open("a") as log:
+                log.write("once")
+        """,
+    )
+    reason = decide(tmp_path, "-n", "auto", "--dist=worksteal", run_fallback=True)
+    assert "conftest.py" in reason
+    if location == "conftest.py":
+        assert "pytest_collection_modifyitems" in reason
+    assert (tmp_path / "imports").read_text() == "loaded"
+    assert (tmp_path / "ran").read_text() == "once"
+
+
+def test_unloaded_conftest_is_never_executed_by_preflight(tmp_path):
+    write(
+        tmp_path / "pkg/deep/conftest.py",
+        """
+        from pathlib import Path
+        Path("loaded").touch()
+        pytest_plugins = ["missing"]
+        """,
+    )
+    assert "conftest.py" in decide(tmp_path)
+    assert decide(tmp_path, "--noconftest") is None
+    assert not (tmp_path / "loaded").exists()
+
+
+def test_collect_only_uses_pytest_without_running_items(tmp_path):
+    write(
+        tmp_path / "test_one.py",
+        """
+        from pathlib import Path
+        Path("collected").touch()
+        def test_one():
+            raise AssertionError("must not run")
+        """,
+    )
+    assert "--collect-only" in decide(tmp_path, "--co", run_fallback=True)
+    assert (tmp_path / "collected").exists()
+
+
+def test_nodeid_does_not_scan_sibling_directories(tmp_path):
+    write(
+        tmp_path / "suite/a/conftest.py",
+        "import pytest\n@pytest.fixture\ndef n(): return 1",
+    )
+    write(tmp_path / "suite/a/test_one.py", "raise AssertionError('early import')")
+    write(tmp_path / "suite/b/conftest.py", "raise AssertionError('unselected')")
+    assert (
+        decide(
+            tmp_path, "suite/a/test_one.py::test_sum[a::b]", "-k", "sum", "-m", "fast"
+        )
+        is None
+    )
+
+
+def test_ignored_directories_and_blocked_plugins(tmp_path):
+    for name in (".venv", "build", "dist", "__pycache__", "example.egg"):
+        write(tmp_path / name / "conftest.py", "raise AssertionError('ignored')")
+    write(tmp_path / "env/pyvenv.cfg", "")
+    write(tmp_path / "env/lib/conftest.py", "raise AssertionError('ignored')")
+    write(tmp_path / "test_doc.txt", ">>> 1\n1")
+    assert "doctest" in decide(tmp_path)
+    assert decide(tmp_path, "-p", "no:doctest", "-p", "no:cacheprovider") is None
+
+
+def test_recursive_symlinks_fail_closed(tmp_path):
+    try:
+        (tmp_path / "loop").symlink_to(tmp_path, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"cannot create a directory symlink: {error}")
+    assert "symlink" in decide(tmp_path)
+
+
+def test_overlapping_arguments(tmp_path):
+    write(tmp_path / "suite/test_a.py", "def test_a(): pass")
+    assert "overlapping" in decide(tmp_path, "suite", "suite/test_a.py::test_a")
+    assert "ambiguous" in decide(tmp_path, "suite/test_a.py", "suite/test_a.py")
+
+
+@pytest.mark.parametrize(
+    ("source", "risk"),
+    [
+        ("def pytest_collect_file(file_path): pass", "pytest_collect_file"),
+        ("def pytest_collect_directory(path): pass", "pytest_collect_directory"),
+        ("def pytest_ignore_collect(collection_path): pass", "pytest_ignore_collect"),
+        ("def pytest_pycollect_makeitem(name): pass", "pytest_pycollect_makeitem"),
+        ("def pytest_collection_finish(session): pass", "pytest_collection_finish"),
+        (
+            (
+                "import pytest\n"
+                "@pytest.hookimpl(specname='pytest_collection_modifyitems')\n"
+                "def pytest_alias(items): pass"
+            ),
+            "pytest_collection_modifyitems",
+        ),
+        ("collect_ignore = ['test_a.py']", "collect_ignore"),
+        ("collect_ignore_glob = ['test_*.py']", "collect_ignore_glob"),
+    ],
+)
+def test_registered_collection_extensions(tmp_path, source, risk):
+    write(tmp_path / "conftest.py", source)
+    assert risk in decide(tmp_path)
+
+
+def test_builtin_terminal_progress_allows_parallel_dispatch(tmp_path):
+    pytest.importorskip("_pytest.terminalprogress")
+    # Exercise the Windows default on other platforms too.
+    assert decide(tmp_path, "-p", "terminalprogress") is None
+
+
+def test_unknown_plugin_even_without_a_collection_hook(tmp_path):
+    write(
+        tmp_path / "pytest_burst_extra.py", "def pytest_report_header(): return 'extra'"
+    )
+    write(tmp_path / "conftest.py", "pytest_plugins = ['pytest_burst_extra']")
+    assert "pytest_burst_extra" in decide(tmp_path)
+
+
+def test_benchmark_probe_must_reach_workers_and_only_observe_execution(
+    tmp_path, monkeypatch
+):
+    source = (
+        Path(__file__).resolve().parents[2] / "benchmarks/probe/burst_bench_probe.py"
+    )
+    probe = tmp_path / source.name
+    probe.write_bytes(source.read_bytes())
+    monkeypatch.setenv("BURST_BENCH_TRACE", str(tmp_path))
+    assert decide(tmp_path, plugins=probe.stem) is None
+    # A controller-only plugin won't trace worker execution.
+    assert probe.stem in decide(tmp_path, "-p", probe.stem)
+    with probe.open("a") as stream:
+        stream.write("\ndef pytest_collection_modifyitems(items): items.clear()\n")
+    assert probe.stem in decide(tmp_path, plugins=probe.stem)
+
+
+def test_looponfail_must_be_inactive_and_have_only_known_hooks(tmp_path):
+    # This second entry point remains registered even with -p no:xdist.
+    write(tmp_path / "xdist/__init__.py", "")
+    plugin = tmp_path / "xdist/looponfail.py"
+    write(
+        plugin,
+        """
+        def pytest_addoption(parser):
+            parser.addoption("--looponfail", action="store_true")
+
+        def pytest_cmdline_main(config):
+            pass
+        """,
+    )
+    args = ("-p", "no:xdist", "-p", "xdist.looponfail")
+    assert decide(tmp_path, *args) is None
+    assert "--looponfail" in decide(tmp_path, *args, "--looponfail")
+    write(plugin, plugin.read_text() + "\ndef pytest_collection_finish(): pass\n")
+    assert "xdist.looponfail" in decide(tmp_path, *args)
+
+
+@pytest.mark.parametrize(
+    ("args", "risk"),
+    [
+        (["--lf"], "--last-failed"),
+        (["--nf"], "--new-first"),
+        (["--sw"], "--stepwise"),
+        (["--ignore=tests"], "--ignore"),
+        (["--doctest-modules"], "--doctest-modules"),
+        (["--pyargs"], "--pyargs"),
+        (["-x"], "--maxfail"),
+        (["-p", "no:python"], "Python collector"),
+        (["-o", "python_files=spec*.py"], "python_files"),
+    ],
+)
+def test_effective_options(tmp_path, args, risk):
+    assert risk in decide(tmp_path, *args)
+
+
+@pytest.mark.parametrize(
+    ("setting", "risk"),
+    [
+        ("addopts = --ff", "--failed-first"),
+        ("norecursedirs = generated", "norecursedirs"),
+        ("unexpected_key = yes", "unexpected_key"),
+    ],
+)
+def test_configuration(tmp_path, setting, risk):
+    write(tmp_path / "pytest.ini", f"[pytest]\n{setting}\n")
+    assert risk in decide(tmp_path)
+
+
+@pytest.mark.skipif(pytest.version_tuple[:2] < (9, 1), reason="added in pytest 9.1")
+def test_zero_warning_threshold_is_still_a_suite_wide_limit(tmp_path):
+    assert "--max-warnings" in decide(tmp_path, "--max-warnings=0")
+    write(tmp_path / "pytest.ini", "[pytest]\nmax_warnings = 0\n")
+    assert "--max-warnings" in decide(tmp_path)
