@@ -126,22 +126,25 @@ def test_serial_fallback_uses_original_factory(tmp_path, runner):
     files = {
         "test_stop.py": """
             from pathlib import Path
+            import pytest
             from probe import record
 
-            def test_fail(request, tmp_path):
+            @pytest.mark.parametrize("case", [0, 1])
+            def test_fail(request, tmp_path, case):
                 record(request)
                 assert tmp_path.parent == Path("../temp").resolve()
-                assert False, "stop here"
-
-            def test_unreached(request):
-                record(request)
+                pytest.fail(f"stop here {case}")
         """,
     }
     result = run(tmp_path / "suite", runner, files, "-x", "--basetemp=../temp")
-    result.check(1, ["test_stop.py::test_fail"])
-    assert "stop here" in result.output
+    assert result.status == 1, result.output
+    assert "collected 2 items" in result.output
+    assert "Failed: stop here" in result.output
     assert "falling back to regular pytest: --maxfail" in result.output
-    assert result.events[0].worker is None
+    # A plugin can reorder the cases. Either must stop the serial run.
+    (event,) = result.events
+    assert event.nodeid in {"test_stop.py::test_fail[0]", "test_stop.py::test_fail[1]"}
+    assert event.worker is None
 
 
 @pytest.mark.parametrize("runner", BURST)
