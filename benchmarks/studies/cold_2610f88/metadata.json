@@ -1,0 +1,47 @@
+{
+  "started": "2026-12-17T02:36:21.496806+00:00",
+  "machine": {
+    "os": "Linux-7.2.7-arch1-Watanare-T2-1-t2-x86_64-with-glibc2.44",
+    "machine": "x86_64",
+    "cpu": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "logical_cpus": 16,
+    "affinity": [
+      12,
+      13,
+      14,
+      15
+    ],
+    "python": "3.12.14 (main, Sep  1 2026, 14:16:52) [Clang 22.1.3 ]",
+    "packages": {
+      "pytest-xdist": "3.9.0",
+      "iniconfig": "2.3.1",
+      "pluggy": "1.7.0",
+      "execnet": "2.1.2",
+      "packaging": "26.4",
+      "pytest": "9.2.0",
+      "Pygments": "2.21.0",
+      "pytest-burst": "0.1.0"
+    }
+  },
+  "wheel": "pytest_burst-0.1.0-py3-none-linux_x86_64.whl",
+  "sha256": "87ea0af7f3e26822d529895b65776f73cfb1c88d801a19b209e737cd0c044e96",
+  "seed": 42,
+  "workers": 2,
+  "timeout": 600,
+  "plugins": {
+    "serial": [
+      "burst_bench_probe"
+    ],
+    "xdist": [
+      "burst_bench_probe",
+      "xdist.plugin"
+    ],
+    "burst-pytest": [
+      "burst_bench_probe",
+      "pytest_burst.plugin"
+    ],
+    "burst": [
+      "burst_bench_probe"
+    ]
+  }
+}

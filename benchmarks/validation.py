@@ -95,9 +95,8 @@ def validate(
         raise ValueError(f"missing workers: {sorted(required - observed)}")
     if executed != expected or not starts:
         raise ValueError(f"expected {len(expected)} executions, saw {len(executed)}")
-    # A native command may have no Python controller. Check forwarded reports
-    # independently whenever there is one, including the pytest entry point.
-    if parallel and (engine != "burst" or "main" in observed) and reported != expected:
+    # The native launcher also starts a pytest controller (src/cli.rs).
+    if parallel and reported != expected:
         raise ValueError(
             f"expected {len(expected)} controller reports, saw {len(reported)}"
         )
