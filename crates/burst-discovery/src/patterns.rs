@@ -148,6 +148,22 @@ fn wildcard(pattern: &str, value: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn invalid_utf8_is_rejected_before_matching() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let patterns = Patterns::new(&Config::new(".")).unwrap();
+        let path = Path::new(OsStr::from_bytes(b"test_\xff.py"));
+        for result in [patterns.ignored(path), patterns.python_file(path)] {
+            assert!(matches!(
+                result,
+                Err(DiscoveryError::Unsupported { path: p, reason: "non-UTF-8 path" }) if p == path
+            ));
+        }
+    }
+
     #[test]
     fn fnmatch_is_anchored_and_matches_unicode_and_separators() {
         assert!(wildcard("test_?.py", "test_🐍.py"));

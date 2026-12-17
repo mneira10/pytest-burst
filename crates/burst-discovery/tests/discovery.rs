@@ -85,6 +85,16 @@ fn first_yield_precedes_traversal_of_later_directories() {
 }
 
 #[test]
+fn traversal_resumes_siblings_after_empty_and_nested_directories() {
+    let suite = Suite::new(&["a/sub/test_first.py", "a/test_second.py", "test_last.py"]);
+    fs::create_dir(suite.0.join("a/empty")).unwrap();
+    assert_eq!(
+        suite.names(suite.config(&[])),
+        ["a/sub/test_first.py", "a/test_second.py", "test_last.py"]
+    );
+}
+
+#[test]
 fn nested_defaults_and_virtual_environment_markers() {
     let suite = Suite::new(&[
         "test_top.py",
@@ -413,7 +423,9 @@ fn permission_errors_are_reported_with_the_failing_path() {
     }
 }
 
-#[cfg(unix)]
+// macOS rejects the filename at creation. The in-memory pattern test
+// exercises this path even when the filesystem cannot store it.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn invalid_utf8_is_never_lossily_converted_to_a_worker_argument() {
     use std::ffi::OsStr;

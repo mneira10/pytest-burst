@@ -18,7 +18,9 @@ pub fn discover(config: Config) -> Result<Discovery<'static>, DiscoveryError> {
 enum Pending {
     Directory(PathBuf),
     File(PathBuf, Vec<String>),
-    Entry(fs::DirEntry),
+    // Keep the sorted buffer per directory. A single Windows DirEntry is
+    // hundreds of bytes, much larger than an explicit file or directory.
+    Entries(std::vec::IntoIter<fs::DirEntry>),
 }
 
 /// Depth-first scan. Only one directory at a time is listed and sorted. Each
@@ -81,8 +83,7 @@ impl<'a> Discovery<'a> {
             let name = e.file_name();
             (name != "__init__.py", name)
         });
-        self.pending
-            .extend(entries.into_iter().rev().map(Pending::Entry));
+        self.pending.push(Pending::Entries(entries.into_iter()));
         Ok(())
     }
 
@@ -94,7 +95,14 @@ impl<'a> Discovery<'a> {
                     continue;
                 }
                 Pending::File(path, args) => (path, args),
-                Pending::Entry(entry) => {
+                Pending::Entries(mut entries) => {
+                    let Some(entry) = entries.next() else {
+                        continue;
+                    };
+                    // Resume these siblings after any child directory.
+                    if !entries.as_slice().is_empty() {
+                        self.pending.push(Pending::Entries(entries));
+                    }
                     let path = entry.path();
                     if self.patterns.ignored(&path)? {
                         continue;
