@@ -50,6 +50,11 @@ Pytest's node IDs are preserved.
   every worker. Already loaded conftests may use
   `pytest_collection_modifyitems` in these modes. Other preflight checks
   still apply, including those for unknown plugins and unloaded conftests.
+- When you pass a list of Python files, Burst can collect each named file
+  directly in its parent directory. This avoids rebuilding sibling collectors
+  for every argument. Pytest still sees the full list in argument order.
+  Lists containing directories or node IDs use ordinary pytest collection,
+  as do parent directories needed to reach other selected subdirectories.
 - Rust compares the ordered node IDs and placement keys from all workers
   before dispatch. A disagreement or collection error stops the run. The
   manifest must fit the worker protocol's 64 MiB event limit. Keep imports

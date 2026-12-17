@@ -7,6 +7,7 @@ import os
 import stat
 import sys
 import traceback
+from collections import deque
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, TextIO
@@ -22,7 +23,36 @@ _BUILTIN_COLLECT = {
     pytest.Dir: pytest.Dir.collect,
     pytest.Package: pytest.Package.collect,
 }
+_SESSION_COLLECT = pytest.Session.collect
 _NAMES = pytest.StashKey[set[str]]()
+
+
+def _placement_files(session: pytest.Session) -> dict[Path, deque[Path]]:
+    """Group pytest's resolved whole-file arguments in collection order."""
+    if type(session).collect is not _SESSION_COLLECT or "collect" in vars(session):
+        return {}
+    args = getattr(session, "_initial_parts", None)
+    if not isinstance(args, list) or len(args) < 2:
+        return {}
+    files: dict[Path, deque[Path]] = {}
+    for arg in args:
+        path = getattr(arg, "path", None)
+        if (
+            not isinstance(path, Path)
+            or getattr(arg, "parts", True)
+            or path.suffix != ".py"
+            or not path.is_file()
+        ):
+            return {}
+        files.setdefault(path.parent, deque()).append(path)
+
+    # Session.collect requests a fresh parent report for every explicit
+    # whole file. It reuses cached reports when descending into subdirectories,
+    # so those ancestors must still enumerate all their children.
+    for directory in tuple(files):
+        for parent in directory.parents:
+            files.pop(parent, None)
+    return files
 
 
 def _assigned_child(directory: pytest.Directory, target: Path) -> Path | None:
@@ -77,6 +107,7 @@ class Worker:
         self.collect_reports: list[dict[str, Any]] = []
         self.directories: dict[Path, pytest.Directory] = {}
         self._assigned_file: Path | None = None
+        self._placement: dict[Path, deque[Path]] = {}
         self.shutdown_status: int | None = None
         self.error: str | None = None
 
@@ -257,6 +288,18 @@ class Worker:
     @pytest.hookimpl(wrapper=True, trylast=True)
     def pytest_make_collect_report(self, collector: pytest.Collector):
         target = self._assigned_file
+        if target is None and isinstance(collector, pytest.Session):
+            self._placement = _placement_files(collector)
+            try:
+                return (yield)
+            finally:
+                self._placement.clear()
+        if (
+            target is None
+            and isinstance(collector, pytest.Directory)
+            and (pending := self._placement.get(collector.path))
+        ):
+            target = pending.popleft()
         builtin = _BUILTIN_COLLECT.get(type(collector))
         if (
             target is None
