@@ -156,6 +156,17 @@ def test_unloaded_conftest_is_never_executed_by_preflight(tmp_path):
     assert not (tmp_path / "loaded").exists()
 
 
+def test_pyargs_preflight_never_imports_a_target_or_parent(tmp_path):
+    source = "from pathlib import Path\nPath('imported').touch()"
+    write(tmp_path / "pytest.ini", "[pytest]\npythonpath = .\n")
+    write(tmp_path / "sample_suite/__init__.py", source)
+    write(tmp_path / "sample_suite/test_child.py", source)
+    write(tmp_path / "standalone.py", source)
+    assert decide(tmp_path, "--pyargs", "sample_suite", "standalone") is None
+    assert "--pyargs" in decide(tmp_path, "--pyargs", "sample_suite.test_child")
+    assert not (tmp_path / "imported").exists()
+
+
 def test_collect_only_uses_pytest_without_running_items(tmp_path):
     write(
         tmp_path / "test_one.py",

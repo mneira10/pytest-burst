@@ -54,6 +54,23 @@ converts names to strings, removes duplicates, sorts and joins with `_`.
 A single mark named `db_east` therefore matches the pair `db` and `east`.
 Pytest's node IDs are preserved.
 
+## Python packages and modules
+
+Use `burst --pyargs my_package` to select a regular top-level package or
+`pytest -n 2 --pyargs my_checks::test_one` to select a test in a top-level
+Python module. Worksteal switches to `loadfile`. Explicit placement modes
+keep their usual grouping. Each worker starts pytest with the same names
+so pytest loads initial conftests and resolves the selection itself. With
+no positional arguments, pytest reads module names from `testpaths`.
+
+Burst checks for a single Python source location in the working directory,
+pytest's configured `pythonpath` or the environment's site-packages.
+Ambiguous imports, namespace packages, dotted names and mixed filesystem
+selections use serial pytest. Looking up a dotted name could import its
+parent during preflight. The usual plugin and conftest checks still apply.
+If a worker resolves different targets or loads different startup conftests,
+Burst stops before running tests.
+
 ## Project collection hooks
 
 With a single supported `pytest_collection_modifyitems` in an already loaded

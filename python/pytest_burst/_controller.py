@@ -141,6 +141,10 @@ def _worker_args(config: pytest.Config) -> list[str]:
     ):
         if config.getoption(dest, default=False):
             args.append(flag)
+    if opt.pyargs:
+        # Pytest uses literal arguments as startup conftest anchors, before
+        # resolving names. Leave testpaths to pytest when there were no args.
+        args.extend(("--pyargs", *opt.file_or_dir))
     return args
 
 
@@ -342,6 +346,10 @@ def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | Non
     executable = os.environ.get("PYTEST_BURST_EXECUTABLE") or "burst"
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
+    if config.option.pyargs:
+        from ._pyargs import context
+
+        env["_PYTEST_BURST_PYARGS"] = config.stash[context]
     env.pop("_PYTEST_BURST_COVERAGE", None)
     env.pop("_PYTEST_BURST_HYPOTHESIS", None)
     if config.pluginmanager.hasplugin("hypothesispytest"):

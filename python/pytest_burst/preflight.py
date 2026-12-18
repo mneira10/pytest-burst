@@ -46,7 +46,6 @@ _FULL_RUN_OPTIONS = (
     "--fixtures-per-test",
     "--setup-only",
     "--setup-plan",
-    "--pyargs",
     "--collect-in-virtualenv",
     "--keep-duplicates",
     "--doctest-glob",
@@ -223,7 +222,12 @@ def _pattern_reason(config: pytest.Config) -> str | None:
 
 def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | None:
     """Workers start without positional args, before receiving a file."""
-    if config.option.noconftest or config.args_source != pytest.Config.ArgsSource.ARGS:
+    # --pyargs workers start with the same positional arguments as pytest.
+    if (
+        config.option.pyargs
+        or config.option.noconftest
+        or config.args_source != pytest.Config.ArgsSource.ARGS
+    ):
         return None
     cwd = config.invocation_params.dir
     testpaths = config.getini("testpaths") if cwd == config.rootpath else []
@@ -511,6 +515,14 @@ def _basetemp_reason(config: pytest.Config, paths: set[Path]) -> str | None:
 
 
 def _target_reason(config: pytest.Config) -> str | None:
+    modules = None
+    if config.option.pyargs:
+        from ._pyargs import resolve
+
+        modules = resolve(config)
+        if modules is None:
+            return "unsupported or ambiguous --pyargs selection"
+
     paths: set[Path] = set()
     selectors: dict[Path, list[tuple[str, ...]]] = {}
     directories = []
@@ -518,7 +530,11 @@ def _target_reason(config: pytest.Config) -> str | None:
     for arg in config.args:  # Includes pytest's expansion of testpaths.
         arg.encode("utf-8")
         filename, separator, selector = arg.partition("::")
-        path = Path(os.path.abspath(config.invocation_params.dir / filename))
+        path = (
+            modules[filename]
+            if modules is not None
+            else Path(os.path.abspath(config.invocation_params.dir / filename))
+        )
         if (
             (separator and not selector)
             or "[" in str(path)
@@ -578,6 +594,8 @@ def full_collection_reason(config: pytest.Config) -> str | None:
     # which would bypass pytest's own scoped ignore checks.
     if ignores := _project_ignores(config):
         return f"{min(ignores)} sets collect_ignore"
+    if config.option.pyargs:
+        return "--pyargs needs pytest's module resolution"
     if config.pluginmanager.hasplugin("randomly") and config.option.randomly_reorganize:
         return "pytest-randomly reorders the full selection"
     if config.pluginmanager.hasplugin("hypothesispytest"):

@@ -34,10 +34,15 @@ def _collect(
     worker: Worker, session: pytest.Session, command: dict[str, Any]
 ) -> ExitCode:
     config = session.config
-    config.args = config.option.file_or_dir = command["paths"]
     config.option.loadgroup = command["dist"] == "loadgroup"
     usage_errors = []
     try:
+        if config.option.pyargs:
+            from ._pyargs import check_worker
+
+            check_worker(config, command["paths"])
+        else:
+            config.args = config.option.file_or_dir = command["paths"]
         config.hook.pytest_collection(session=session)
         # Importing a non-test module can register a collector via
         # pytest_plugins after controller preflight. Never dispatch or retry it.
