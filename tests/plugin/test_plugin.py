@@ -31,6 +31,7 @@ def project(tmp_path):
         "_plugins.py",
         "_randomly.py",
         "_hypothesis.py",
+        "_accept.py",
     ):
         shutil.copyfile(SOURCE / name, package / name)
     (package / "preflight.py").write_text(

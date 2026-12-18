@@ -92,6 +92,14 @@ jobs:
             tests/acceptance/test_socket.py tests/acceptance/test_randomly.py \
             tests/acceptance/test_collection_hooks.py
 
+      - name: Check installed pytest-accept and pytest-timeout
+        run: |
+          uv venv --python ${{ matrix.versions.python }} target/accept-timeout
+          uv pip install --python target/accept-timeout dist/*.whl "pytest==${{ matrix.versions.pytest }}" \
+            "pytest-xdist>=3.6,<4" pytest-accept==0.3.1 pytest-timeout==2.4.0
+          uv run --no-project --python target/accept-timeout python -m pytest \
+            tests/acceptance/test_accept.py tests/acceptance/test_timeout.py
+
       - name: Test the benchmark harness and smoke all four cold engines
         if: matrix.os == 'ubuntu-latest' && matrix.versions.python == '3.14'
         run: |

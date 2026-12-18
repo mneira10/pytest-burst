@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "projects.toml"
 PROJECTS = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
 SANDBOX_UMASK = 0o022
+TIMEZONE = "Asia/Tokyo"
+ZONE_FILE = Path("/usr/share/zoneinfo") / TIMEZONE
 INPUTS = (
     "bench.py",
     "suites.py",
@@ -33,6 +36,16 @@ INPUTS = (
     "corpus/measure.py",
     "corpus/prepare.py",
 )
+
+
+def restore_ignored_signals():
+    # Noninteractive shells can start background jobs with both ignored.
+    # SIG_IGN survives exec, even across bwrap and pytest's new session.
+    if os.name == "posix":
+        if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        if signal.getsignal(signal.SIGQUIT) == signal.SIG_IGN:
+            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 
 def sandbox(inputs, work, phase):
@@ -49,6 +62,9 @@ def sandbox(inputs, work, phase):
         "--ro-bind",
         "/usr",
         "/usr",
+        "--symlink",
+        ZONE_FILE.as_posix(),
+        "/etc/localtime",
         "--symlink",
         "usr/bin",
         "/bin",
@@ -109,6 +125,39 @@ def sandbox(inputs, work, phase):
     return flags
 
 
+def launch_sandbox(args, log, limit):
+    return subprocess.run(
+        args,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=log,
+        env={"PATH": os.environ["PATH"]},
+        # Keep private host logs independent of project file modes.
+        umask=SANDBOX_UMASK,
+        timeout=limit,
+    )
+
+
+def check_java(inputs, work, log):
+    # A host PATH lookup can follow /etc/alternatives outside the sandbox.
+    args = sandbox(inputs, work, "measure") + ["java", "-version"]
+    try:
+        if launch_sandbox(args, log, 10).returncode == 0:
+            return True
+    except subprocess.TimeoutExpired:
+        pass
+    warning = (
+        "fpdf2: java -version failed or timed out in the offline sandbox. "
+        "Table extraction tests need a JRE with a working /usr/bin/java "
+        "independent of host /etc/alternatives. Continuing with all tests."
+    )
+    print(warning, file=sys.stderr)
+    log.write((warning + "\n").encode())
+    log.flush()
+    return False
+
+
 def execute(options, name, log):
     with tempfile.TemporaryDirectory() as tmp:
         inputs, work = Path(tmp) / "input", Path(tmp) / "work"
@@ -117,6 +166,9 @@ def execute(options, name, log):
             (inputs / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(HERE.parent / path, inputs / path)
         shutil.copy(options.wheel, inputs)
+        diagnostics = {}
+        if name == "fpdf2":
+            diagnostics["java_available"] = check_java(inputs, work, log)
         for phase in ("fetch", "build", "measure"):
             print(name, phase, file=sys.stderr, flush=True)
             args = sandbox(inputs, work, phase)
@@ -140,25 +192,15 @@ def execute(options, name, log):
                 ]
                 limit = 600
             try:
-                proc = subprocess.run(
-                    args,
-                    check=False,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=log,
-                    env={"PATH": os.environ["PATH"]},
-                    # Keep private host logs independent of project file modes.
-                    umask=SANDBOX_UMASK,
-                    timeout=limit,
-                )
+                proc = launch_sandbox(args, log, limit)
             except subprocess.TimeoutExpired:
-                return {"error": f"{phase} timed out"}
+                return {**diagnostics, "error": f"{phase} timed out"}
             if proc.returncode:
-                return {"error": f"{phase} exited {proc.returncode}"}
+                return {**diagnostics, "error": f"{phase} exited {proc.returncode}"}
         result = json.loads(proc.stdout)
         if not isinstance(result, dict):
-            return {"error": "invalid measurement JSON"}
-        return result
+            return {**diagnostics, "error": "invalid measurement JSON"}
+        return {**result, **diagnostics}
 
 
 def main():
@@ -194,6 +236,11 @@ def main():
         names = list(PROJECTS) if options.names == ["all"] else options.names
         if "all" in names or len(set(names)) != len(names):
             parser.error("choose distinct projects or all")
+        restore_ignored_signals()
+        try:
+            zone_hash = hashlib.sha256(ZONE_FILE.read_bytes()).hexdigest()
+        except OSError:
+            parser.error(f"install tzdata with a readable {ZONE_FILE}")
         results.mkdir(parents=True, exist_ok=True)
         campaign = {
             "manifest": manifest,
@@ -202,6 +249,9 @@ def main():
             "timeout": options.timeout,
             "python": sys.version,
             "sandbox_umask": f"{SANDBOX_UMASK:04o}",
+            "sandbox_timezone": TIMEZONE,
+            "sandbox_timezone_sha256": zone_hash,
+            "restore_ignored_signals": ["SIGINT", "SIGQUIT"],
         }
         settings = results / "campaign.json"
         if settings.exists() and json.loads(settings.read_text()) != campaign:

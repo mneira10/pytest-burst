@@ -10,7 +10,7 @@ from types import ModuleType
 
 import pytest
 
-from . import _async, _hypothesis, _randomly
+from . import _accept, _async, _hypothesis, _randomly
 
 # Entry point -> distribution, implementation, exact effective hooks (possibly
 # version-dependent). An empty hook set alone isn't enough.
@@ -50,6 +50,7 @@ WORKER_PLUGINS = {
         "pytest_cov.plugin",
         {"pytest_addoption", "pytest_configure", "pytest_load_initial_conftests"},
     ),
+    "accept": ("pytest-accept", "pytest_accept", _accept.hooks_for),
 }
 
 # Without the active _cov plugin only admit the idle option/fixture provider.
@@ -141,6 +142,8 @@ def identity_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str
         if dist.version not in {"0.7.0", "0.8.0", "0.8.1"}:
             return f"unsupported pytest-socket version {dist.version}"
         return worker_loading_reason(config, name)
+    if name == "accept":
+        return _accept.implementation_reason(config, plugin, dist)
     return None
 
 
@@ -167,4 +170,6 @@ def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str |
             return "pytest-cov options require regular pytest"
     if name == "randomly":
         return worker_loading_reason(config, name) or _randomly.unsupported(config)
+    if name == "accept":
+        return worker_loading_reason(config, name) or _accept.unsupported(config)
     return None
