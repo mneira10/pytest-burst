@@ -245,6 +245,33 @@ def test_failed_collection_is_not_retried_or_reported_as_fallback(
     assert score.summarize(PROJECT, CAMPAIGN, data) == (expected, {})
 
 
+@pytest.mark.parametrize(
+    "output",
+    [None, b"progress", b"discard" + b"\xff" * 8000],
+    ids=["silent", "short", "truncated"],
+)
+def test_reference_timeout_keeps_only_a_local_log_tail(
+    monkeypatch, capsysbinary, output
+):
+    monkeypatch.setattr(measure.suite, "machine", dict)
+
+    def invoke(project, row, timeout, expected=None):
+        if expected is None:
+            return Counter({"test_one": 1})
+        raise subprocess.TimeoutExpired("pytest", timeout, output=output)
+
+    monkeypatch.setattr(measure, "invoke", invoke)
+    data = measure.measure(PROJECT, 3, 30)
+    captured = capsysbinary.readouterr()
+    assert captured.err == (output or b"")[-8000:]
+    assert not captured.out
+    assert data["error"] == "reference timed out"
+    assert data["reference"] == {"engine": "serial"}
+    assert data["samples"] == []
+    data.update(campaign=CAMPAIGN, revision=PROJECT["revision"])
+    assert score.summarize(PROJECT, CAMPAIGN, data) == ("incomplete", {})
+
+
 @pytest.mark.parametrize("plugin", [False, True])
 def test_installed_engines_on_local_suite(monkeypatch, tmp_path, plugin):
     try:
