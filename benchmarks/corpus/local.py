@@ -180,8 +180,11 @@ def execute(options, name, log):
                     name,
                     str(options.repeats),
                     str(options.timeout),
+                    str(options.cooldown),
                 ]
-                limit = (3 * options.repeats + 2) * (options.timeout + 30)
+                launches = 2 + 3 * options.repeats
+                limit = launches * (options.timeout + 30)
+                limit += (launches - 1) * options.cooldown
             else:
                 args += [
                     "/python/bin/python3",
@@ -215,6 +218,13 @@ def main():
     run.add_argument("--fetch", action="store_true", required=True)
     run.add_argument("--repeats", type=int, default=3)
     run.add_argument("--timeout", type=int, default=180)
+    run.add_argument(
+        "--cooldown",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="pause between pytest launches within each project (default: 0)",
+    )
     options = parser.parse_args()
     if options.action == "list":
         for name, p in PROJECTS.items():
@@ -229,6 +239,8 @@ def main():
             parser.error("use Python 3.12.14 for the pinned projects")
         if options.repeats < 1 or options.timeout < 1:
             parser.error("repeats and timeout must be positive")
+        if options.cooldown < 0:
+            parser.error("cooldown must be nonnegative")
         if not shutil.which("bwrap") or not shutil.which("uv"):
             parser.error("install Bubblewrap and uv")
         if not options.wheel.is_file() or options.wheel.suffix != ".whl":
@@ -245,6 +257,7 @@ def main():
         campaign = {
             "manifest": manifest,
             "wheel": hashlib.sha256(options.wheel.read_bytes()).hexdigest(),
+            "cooldown": options.cooldown,
             "repeats": options.repeats,
             "timeout": options.timeout,
             "python": sys.version,

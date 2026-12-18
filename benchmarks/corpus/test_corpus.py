@@ -226,7 +226,7 @@ else:
 def test_java_diagnostic_keeps_fpdf2_attempt(monkeypatch, tmp_path, capsys, status):
     wheel = tmp_path / "fixture.whl"
     wheel.touch()
-    options = SimpleNamespace(wheel=wheel, repeats=3, timeout=30)
+    options = SimpleNamespace(wheel=wheel, repeats=3, timeout=30, cooldown=0)
     phases = []
 
     def launch(args, log, limit):

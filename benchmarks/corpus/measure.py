@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from importlib import metadata
 from pathlib import Path
@@ -157,7 +158,7 @@ def invoke(project, row, timeout, expected=None, reference=None):
         return actual
 
 
-def measure(project, repeats, timeout):
+def measure(project, repeats, timeout, cooldown=0):
     result = {
         "machine": suite.machine(),
         "packages": {d.name: d.version for d in metadata.distributions()},
@@ -171,6 +172,8 @@ def measure(project, repeats, timeout):
             selected=expected.total(), selection_sha256=suite.digest(expected)
         )
         stage = "reference"
+        if cooldown:
+            time.sleep(cooldown)
         result["reference"] = {"engine": "serial"}
         reference = invoke(project, result["reference"], timeout, expected)
         if result["collection"]["plugins"] != result["reference"]["plugins"]:
@@ -180,6 +183,8 @@ def measure(project, repeats, timeout):
             offset = i % len(ENGINES)
             for engine in ENGINES[offset:] + ENGINES[:offset]:
                 stage = f"round {i + 1} {engine}"
+                if cooldown:
+                    time.sleep(cooldown)
                 print(stage, file=sys.stderr, flush=True)
                 row = {"engine": engine, "round": i + 1}
                 result["samples"].append(row)
@@ -200,6 +205,7 @@ if __name__ == "__main__":
 
     if HERE != Path("/input/corpus") or Path.cwd() != Path("/work/project"):
         sys.exit("Use local.py run to measure inside Bubblewrap")
-    name, repeats, timeout = sys.argv[1:]
+    name, repeats, timeout, cooldown = sys.argv[1:]
     manifest = tomllib.loads((HERE / "projects.toml").read_text())
-    print(json.dumps(measure(manifest[name], int(repeats), int(timeout))))
+    result = measure(manifest[name], int(repeats), int(timeout), int(cooldown))
+    print(json.dumps(result))
