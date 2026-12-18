@@ -100,6 +100,7 @@ def _worker_args(config: pytest.Config) -> list[str]:
         ("assertmode", "--assert"),
         ("capture", "--capture"),
         ("tbstyle", "--tb"),
+        ("verbose", "--verbosity"),
         ("log_level", "--log-level"),
         ("log_format", "--log-format"),
         ("log_date_format", "--log-date-format"),

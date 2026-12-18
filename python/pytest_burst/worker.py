@@ -15,6 +15,7 @@ from time import monotonic
 from typing import Any, Literal, TextIO
 
 import pytest
+from _pytest._io import TerminalWriter
 from _pytest.main import wrap_session
 from _pytest.pathlib import scandir
 from pytest import ExitCode
@@ -256,7 +257,20 @@ class Worker:
         # Keep the terminal plugin's CLI options, but leave reporting to the
         # controller. wrap_session owns configuration, session hooks and cleanup.
         config.pluginmanager.set_blocked("terminalreporter")
-        return wrap_session(config, self.serve)
+        if pytest.version_tuple[:2] >= (9, 1):
+            return wrap_session(config, self.serve)
+
+        # Pytest 8.4 and 9.0 ask the reporter for a writer even for plain
+        # comparison details. Give this worker's config a silent writer so
+        # pytest can run its normal comparison hooks without a reporter.
+        with (
+            open(os.devnull, "w", encoding="utf-8") as sink,
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            writer = TerminalWriter(file=sink)
+            writer.hasmarkup = False
+            patch.setattr(config, "get_terminal_writer", lambda: writer)
+            return wrap_session(config, self.serve)
 
     def pytest_internalerror(self, excinfo: pytest.ExceptionInfo) -> None:
         self.error = excinfo.exconly()
