@@ -1,0 +1,12 @@
+{
+  "manifest": "883d33b8e7237054720413204715c4eb3d69f649bb851fc26cfeadf68dc5005e",
+  "wheel": "83b8e28a32b157628c65e91a3df8bb359f8cec9f16beb8026bc5084833eee137",
+  "cooldown": 60,
+  "repeats": 3,
+  "timeout": 600,
+  "python": "3.12.14 (main, Sep  1 2026, 14:16:52) [Clang 22.1.3 ]",
+  "sandbox_umask": "0022",
+  "sandbox_timezone": "Asia/Tokyo",
+  "sandbox_timezone_sha256": "a02b9e66044dc5c35c5f76467627fdcba4aee1cc958606b85c777095cad82ceb",
+  "restore_ignored_signals": ["SIGINT", "SIGQUIT"]
+}
