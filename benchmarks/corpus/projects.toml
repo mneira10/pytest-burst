@@ -23,6 +23,8 @@ revision = "261e2913961865300032cf30df1d59f4f0ff6f1a"
 evidence = "tox.ini#L13-L20"
 command = "python -m pytest -n auto --dist worksteal tests docs --cov-config=tox.ini --cov=dateutil"
 requirements = "requirements-dev.txt"
+# The shallow checkout produces 0.1.dev1, below freezegun's python-dateutil>=2.7.
+history = true
 note = "Date parsing and recurrence. Expand tox PYTEST_ADDOPTS and default positional arguments."
 
 [black]
