@@ -629,7 +629,8 @@ def test_pytest_report_round_trip_and_task_local_status(tmp_path, pytestconfig):
         def test_failure():
             print("captured text")
             os.write(2, b"stderr text")
-            assert 23 == 7
+            value = 23
+            assert value == 7
 
         @pytest.mark.skip(reason="unavailable")
         def test_skip():
@@ -657,7 +658,7 @@ def test_pytest_report_round_trip_and_task_local_status(tmp_path, pytestconfig):
         ],
     )
     assert [e["exitstatus"] for e in events if e["type"] == "done"] == [1, 0]
-    assert "captured text" not in stderr
+    assert stderr == ""
     reports = [
         pytestconfig.hook.pytest_report_from_serializable(
             config=pytestconfig, data=e["data"]

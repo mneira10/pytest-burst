@@ -118,10 +118,16 @@ file, use `--dist=loadscope` or `--dist=loadgroup` to let independent classes
 or groups run on different workers.
 
 Burst recognizes the installed pytest11 entry points for **pytest-mock**,
-**Faker**, **pytest-cov**, [**pytest-socket**](docs/pytest-socket.md) and
+**Faker**, **pytest-cov**, [**Hypothesis**](docs/hypothesis.md),
+[**pytest-socket**](docs/pytest-socket.md) and
 [**pytest-randomly**](docs/randomly.md). It checks the distribution, module
 and registered hooks. Explicit `-p pytest_mock`, `-p faker`, `-p pytest_cov`,
-`-p socket` and `-p randomly` also reach workers with plugin autoload disabled.
+`-p hypothesispytest`, `-p socket` and `-p randomly` also reach workers with
+plugin autoload disabled.
+
+With Hypothesis 6.177.0, Burst switches worksteal to `loadfile` so every
+worker sees the same project modules when Hypothesis gathers constants.
+Properties keep their generated examples, health checks and failure reports.
 
 For [parallel coverage](docs/coverage.md), use pytest-cov 7.0 or 7.1 with
 one source directory below the working directory and default coverage.py

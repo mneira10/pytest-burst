@@ -72,6 +72,31 @@ def test_no_implicit_fetch_and_no_host_fallback(monkeypatch, tmp_path):
         assert ("--bind" in args) == (phase != "measure")
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="corpus runner requires 3.11+")
+def test_all_sandbox_phases_use_the_recorded_umask(monkeypatch, tmp_path):
+    wheel = tmp_path / "fixture.whl"
+    wheel.touch()
+    results = tmp_path / "results"
+    masks = []
+
+    def launch(args, **kwargs):
+        assert args[0] == "bwrap"
+        masks.append(kwargs["umask"])
+        return subprocess.CompletedProcess(args, 0, stdout=b"{}")
+
+    monkeypatch.setattr(subprocess, "run", launch)
+    monkeypatch.setattr(local.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["local.py", "run", str(results), "click", "--fetch", "--wheel", str(wheel)],
+    )
+    assert local.main() == 0
+    campaign = json.loads((results / "campaign.json").read_text())
+    assert campaign["sandbox_umask"] == "0022"
+    assert masks == [0o022] * 3
+
+
 def test_placement_modes():
     assert measure.placement(["-n", "auto"], measure.SWITCH + b" (hook)") == "loadfile"
     assert measure.placement(["--dist=loadscope"], b"") == "loadscope"
@@ -218,6 +243,33 @@ def test_failed_collection_is_not_retried_or_reported_as_fallback(
     data.update(campaign=CAMPAIGN, revision=PROJECT["revision"])
     expected = "unsupported" if status == 4 else "incomplete"
     assert score.summarize(PROJECT, CAMPAIGN, data) == (expected, {})
+
+
+@pytest.mark.parametrize(
+    "output",
+    [None, b"progress", b"discard" + b"\xff" * 8000],
+    ids=["silent", "short", "truncated"],
+)
+def test_reference_timeout_keeps_only_a_local_log_tail(
+    monkeypatch, capsysbinary, output
+):
+    monkeypatch.setattr(measure.suite, "machine", dict)
+
+    def invoke(project, row, timeout, expected=None):
+        if expected is None:
+            return Counter({"test_one": 1})
+        raise subprocess.TimeoutExpired("pytest", timeout, output=output)
+
+    monkeypatch.setattr(measure, "invoke", invoke)
+    data = measure.measure(PROJECT, 3, 30)
+    captured = capsysbinary.readouterr()
+    assert captured.err == (output or b"")[-8000:]
+    assert not captured.out
+    assert data["error"] == "reference timed out"
+    assert data["reference"] == {"engine": "serial"}
+    assert data["samples"] == []
+    data.update(campaign=CAMPAIGN, revision=PROJECT["revision"])
+    assert score.summarize(PROJECT, CAMPAIGN, data) == ("incomplete", {})
 
 
 @pytest.mark.parametrize("plugin", [False, True])

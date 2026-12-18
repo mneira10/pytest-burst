@@ -1,8 +1,7 @@
 # pytest-burst 0.1.0 (unreleased)
 
-These notes cover the [source version](../Cargo.toml) on `main` at
-`8f8c7bd`. Burst runs tests on one machine with Python 3.10+ and
-pytest 8.4 or 9.
+This [unreleased version](../Cargo.toml) runs tests on one machine with
+Python 3.10+ and pytest 8.4 or 9.
 
 ## Switching from pytest-xdist
 
@@ -17,7 +16,7 @@ Use `pytest -p no:burst -n auto --dist=worksteal` to run xdist. A parallel
 `pytest` command with both enabled raises a usage error. Keep xdist for
 remote workers or custom schedulers.
 
-## Compatibility changes on main
+## Compatibility changes
 
 ### Optional plugins
 
@@ -36,6 +35,11 @@ Burst checks the installed pytest entry points for these plugins.
   full collection with `loadfile`. Use `--randomly-dont-reorganize` to
   keep per-test reseeding without shuffling. Custom seeders and
   `--randomly-dont-reset-seed` require serial pytest.
+- [Hypothesis](hypothesis.md) 6.177.0 on Python 3.11+ uses full collection.
+  Workers keep each property and its examples together. Burst recognizes
+  a single startup `pytest_configure` hook that registers and loads a
+  [supported literal profile](hypothesis.md#profiles-in-pytest_configure).
+  Other Hypothesis versions and dynamic profile hooks run serially.
 
 ### Project configuration
 
@@ -44,6 +48,10 @@ Burst checks the installed pytest entry points for these plugins.
   also switches `worksteal` to `loadfile`.
   Each worker collects the entire selection. Workers must agree on the
   ordered tests before execution. Files can finish in different orders.
+- Literal relative paths in a startup `collect_ignore` list and supported
+  Python version guards use [full collection](placement.md). Explicit
+  targets still take precedence. Computed paths and `collect_ignore_glob`
+  keep the run serial.
 - `--basetemp` gives each worker a separate subdirectory. Use a disposable
   directory outside the project and collection paths. Pytest clears its
   contents. Overlapping or ambiguous paths can trigger serial fallback.
@@ -53,11 +61,19 @@ The switch to `loadfile` still allows parallel execution. A message saying
 [fallbacks](../README.md#when-burst-falls-back) include unknown plugins,
 `-x`, `--dist=load` and `--dist=each`.
 
-## Pending work
+### Failure reports
 
-On pytest 8.4, worker failures can omit equality comparison details.
-Rerun the failing test with `pytest -n 0` to see the serial report.
-The reporting fix is still in progress.
+Workers preserve equality comparison details on pytest 8.4 and 9.0.
+Use `-vv` for full diffs. On pytest 9, Burst reports built-in subtest
+results separately from the parent call. A failed subtest fails the run
+even when the parent passes.
+
+## Benchmark and release status
+
+The [20-project baseline](../benchmarks/studies/corpus_f925c41/README.md)
+predates these reporting and Hypothesis changes. Click was the only
+validated parallel comparison. Three projects fell back to serial pytest
+and 16 stopped before either parallel engine ran.
 
 The [release candidate](releasing.md) still needs to be built and
 verified before maintainers can approve publication to PyPI.

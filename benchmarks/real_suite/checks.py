@@ -40,7 +40,7 @@ def read_sessions(directory, start, end):
                     continue
                 if phase == "execute":
                     outcome, node = "", rest
-                elif phase in ("setup", "call", "teardown"):
+                elif phase in ("setup", "subtest", "call", "teardown"):
                     outcome, node = rest.split("\t")
                 else:
                     raise ValueError("unexpected trace event")
@@ -85,14 +85,19 @@ def reports(events):
         if len(events) != 2:
             raise ValueError("execution after skipped setup")
         return events
+    outcomes = ("passed", "skipped", "xskipped", "xpassed")
     if (
-        len(events) != 4
+        len(events) < 4
         or events[:2] != [("setup", "passed"), ("execute", "")]
-        or events[2][0] != "call"
-        or events[2][1] not in ("passed", "skipped", "xskipped", "xpassed")
+        or events[-2][0] != "call"
+        or events[-2][1] not in outcomes
+        or any(
+            phase != "subtest" or outcome not in outcomes
+            for phase, outcome in events[2:-2]
+        )
     ):
         raise ValueError("missing, duplicate or invalid execution")
-    return [events[0], events[2], events[3]]
+    return [events[0], *events[2:]]
 
 
 def validate(
@@ -156,7 +161,7 @@ def validate(
         raise ValueError("controller reports differ from workers")
     if reference is not None and actual != reference:
         raise ValueError("outcomes differ from serial")
-    calls = sum(len(phases) == 3 for phases in actual.values())
+    calls = sum(phases[-2][0] == "call" for phases in actual.values())
     if not calls:
         raise ValueError("no test calls")
     return actual, min(starts), len(starts), calls

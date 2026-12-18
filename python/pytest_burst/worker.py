@@ -15,6 +15,7 @@ from time import monotonic
 from typing import Any, Literal, TextIO
 
 import pytest
+from _pytest._io import TerminalWriter
 from _pytest.main import wrap_session
 from _pytest.pathlib import scandir
 from pytest import ExitCode
@@ -143,6 +144,7 @@ class Worker:
         self.config: pytest.Config
         self.task_id: int
         self.item_index: int
+        self._failed_subtest = False
         self.collect_reports: list[dict[str, Any]] = []
         self.directories: dict[Path, pytest.Directory] = {}
         self._assigned_file: Path | None = None
@@ -256,7 +258,20 @@ class Worker:
         # Keep the terminal plugin's CLI options, but leave reporting to the
         # controller. wrap_session owns configuration, session hooks and cleanup.
         config.pluginmanager.set_blocked("terminalreporter")
-        return wrap_session(config, self.serve)
+        if pytest.version_tuple[:2] >= (9, 1):
+            return wrap_session(config, self.serve)
+
+        # Pytest 8.4 and 9.0 ask the reporter for a writer even for plain
+        # comparison details. Give this worker's config a silent writer so
+        # pytest can run its normal comparison hooks without a reporter.
+        with (
+            open(os.devnull, "w", encoding="utf-8") as sink,
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            writer = TerminalWriter(file=sink)
+            writer.hasmarkup = False
+            patch.setattr(config, "get_terminal_writer", lambda: writer)
+            return wrap_session(config, self.serve)
 
     def pytest_internalerror(self, excinfo: pytest.ExceptionInfo) -> None:
         self.error = excinfo.exconly()
@@ -514,13 +529,57 @@ class Worker:
         if not report.passed:
             self.collect_reports.append(self.serialize(report))
 
+    def _serialize_subtest(self, report: pytest.SubtestReport) -> dict[str, Any]:
+        args = report.context.kwargs
+        rendered = []
+        if pytest.version_tuple < (9, 1):
+            # 9.0 deep-copies arbitrary objects into the JSON payload.
+            # Render values that cannot round-trip as JSON scalars first.
+            from copy import copy
+            from dataclasses import replace
+
+            from _pytest._io.saferepr import saferepr
+
+            values = dict(args)
+            for key, value in args.items():
+                if type(value) not in (str, bool, type(None)) and not (
+                    type(value) is int and -(2**63) <= value < 2**64
+                ):
+                    values[key] = saferepr(value)
+                    rendered.append(key)
+            report = copy(report)
+            report.context = replace(report.context, kwargs=values)
+
+        data = self.serialize(report)
+        if rendered:
+            data["_burst_subtest_repr"] = rendered
+        # The coordinator's JSON maps sort keys. Pytest displays them in
+        # the order the user supplied them.
+        if len(args) > 1:
+            data["_burst_subtest_order"] = list(args)
+        return data
+
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if pytest.version_tuple >= (9,) and isinstance(report, pytest.SubtestReport):
+            self._failed_subtest |= report.failed
+            data = self._serialize_subtest(report)
+        else:
+            if self._failed_subtest and report.when == "call":
+                # Only the worker has pytest's stash of failed fixture
+                # subtests. Let pytest update the parent outcome as it
+                # would when the terminal reporter invokes this hook.
+                self._failed_subtest = False
+                self.config.hook.pytest_report_teststatus(
+                    report=report, config=self.config
+                )
+            data = self.serialize(report)
+
         self.send(
             "report",
             task_id=self.task_id,
             item_index=self.item_index,
-            data=self.serialize(report),
+            data=data,
         )
 
 

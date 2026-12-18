@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from . import _randomly
+from . import _hypothesis, _randomly
 from ._plugins import WORKER_PLUGINS
 
 
@@ -70,6 +70,8 @@ def _worker_args(config: pytest.Config) -> list[str]:
 
     if config.pluginmanager.hasplugin("randomly"):
         args.extend(_randomly.worker_args(config))
+    if config.pluginmanager.hasplugin("hypothesispytest"):
+        args.extend(_hypothesis.worker_args(config))
 
     for name in ("no:xdist", "no:xdist.looponfail"):
         args.extend(("-p", name))
@@ -100,6 +102,7 @@ def _worker_args(config: pytest.Config) -> list[str]:
         ("assertmode", "--assert"),
         ("capture", "--capture"),
         ("tbstyle", "--tb"),
+        ("verbose", "--verbosity"),
         ("log_level", "--log-level"),
         ("log_format", "--log-format"),
         ("log_date_format", "--log-date-format"),
@@ -155,13 +158,60 @@ def _request(config: pytest.Config, workers: int, uid: str) -> dict[str, Any]:
     return request
 
 
+class _SubtestRepr(str):
+    """A pytest 9.0 parameter whose repr was computed on the worker."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
+def _subtest_report(
+    config: pytest.Config, data: dict[str, Any]
+) -> pytest.SubtestReport:
+    if pytest.version_tuple < (9,) or data["when"] != "call":
+        raise ControllerError("unexpected subtest report")
+    kwargs = data["_subtest.context"]["kwargs"]
+    order = data.pop("_burst_subtest_order", list(kwargs))
+    rendered = data.pop("_burst_subtest_repr", [])
+    if (
+        not isinstance(order, list)
+        or len(order) != len(kwargs)
+        or set(order) != kwargs.keys()
+        or not isinstance(rendered, list)
+        or len(set(rendered)) != len(rendered)
+        or any(not isinstance(kwargs.get(k), str) for k in rendered)
+        or (rendered and pytest.version_tuple >= (9, 1))
+    ):
+        raise ControllerError("invalid subtest parameters")
+    if config.pluginmanager.hasplugin("subtests"):
+        report = config.hook.pytest_report_from_serializable(config=config, data=data)
+    elif data.get("$report_type") == "SubtestReport":
+        # With -p no:subtests, unittest still emits SubtestReport but the
+        # generic pytest deserializer only understands ordinary reports.
+        report = pytest.SubtestReport._from_json(data)
+    else:
+        raise ControllerError("unexpected subtest report without subtests plugin")
+    if not isinstance(report, pytest.SubtestReport) or report.nodeid != data["nodeid"]:
+        raise ControllerError("could not deserialize subtest report")
+    # Since pytest 9.1 the worker has already applied saferepr to each
+    # parameter. Reconstructing the context applies it a second time.
+    values = {k: kwargs[k] for k in order}
+    for k in rendered:
+        values[k] = _SubtestRepr(values[k])
+    report.context.kwargs.clear()
+    report.context.kwargs.update(values)
+    return report
+
+
 def _replay(
     session: pytest.Session, event: dict[str, Any]
 ) -> pytest.TestReport | pytest.CollectReport:
     hook = session.config.hook
-    report = hook.pytest_report_from_serializable(
-        config=session.config, data=event["data"]
-    )
+    data = event["data"]
+    if data.get("_report_type") == "SubTestReport":
+        report = _subtest_report(session.config, data)
+    else:
+        report = hook.pytest_report_from_serializable(config=session.config, data=data)
     if report is None:
         raise ControllerError("could not deserialize worker report")
     report.worker_id = event["worker_id"]
@@ -181,6 +231,8 @@ def _replay(
             hook.pytest_runtest_logstart(nodeid=report.nodeid, location=report.location)
         hook.pytest_runtest_logreport(report=report)
         if report.when == "teardown":
+            if session.config.pluginmanager.hasplugin("hypothesispytest"):
+                _hypothesis.replay(session.config, report)
             hook.pytest_runtest_logfinish(
                 nodeid=report.nodeid, location=report.location
             )
@@ -278,6 +330,9 @@ def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | Non
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
     env.pop("_PYTEST_BURST_COVERAGE", None)
+    env.pop("_PYTEST_BURST_HYPOTHESIS", None)
+    if config.pluginmanager.hasplugin("hypothesispytest"):
+        env["_PYTEST_BURST_HYPOTHESIS"] = "1"
     _history_env(config, env)
     request = _request(config, workers, uid)
     coverage = nullcontext()

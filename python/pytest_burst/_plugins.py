@@ -10,11 +10,16 @@ from types import ModuleType
 
 import pytest
 
-from . import _randomly
+from . import _hypothesis, _randomly
 
 # Entry point -> distribution, implementation, exact effective hooks (possibly
 # version-dependent). An empty hook set alone isn't enough.
 WORKER_PLUGINS = {
+    "hypothesispytest": (
+        "hypothesis",
+        "_hypothesis_pytestplugin",
+        _hypothesis.hooks_for,
+    ),
     "randomly": ("pytest-randomly", "pytest_randomly", _randomly.hooks_for),
     "faker": ("faker", "faker.contrib.pytest.plugin", set()),
     "socket": (
@@ -106,6 +111,8 @@ def identity_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str
             return f"unsupported {project} version {dist.version}"
     if {hook.name for hook in manager.get_hookcallers(plugin) or ()} != hooks:
         return f"unsupported pytest plugin {name} ({plugin.__name__})"
+    if name == "hypothesispytest":
+        return _hypothesis.implementation_reason(config, plugin, dist)
     # The pytest console script can import the installed plugin before it
     # adds the project to sys.path. A python -m worker starts with cwd first.
     # Check that extra search location without importing the local module.
@@ -130,6 +137,8 @@ def identity_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str
 def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str | None:
     if reason := identity_reason(config, name, plugin):
         return reason
+    if name == "hypothesispytest":
+        return worker_loading_reason(config, name) or _hypothesis.unsupported(config)
     if name == "pytest_cov":
         options = {
             key: value
