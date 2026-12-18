@@ -280,6 +280,50 @@ def test_final_selection_and_dynamic_groups(tmp_path, runner):
     assert owner(result, *default) != owner(result, *generated)
 
 
+def test_uneven_files_reserve_the_actual_next_item_for_teardown(tmp_path):
+    files = {
+        "conftest.py": """
+            import pytest
+            from probe import record
+
+            @pytest.fixture(scope="session", autouse=True)
+            def observe(request):
+                class Observer:
+                    def pytest_runtest_teardown(self, nextitem):
+                        record(request, "next=" + (nextitem.nodeid if nextitem else "end"))
+
+                request.config.pluginmanager.register(Observer())
+        """,
+    }
+    groups = []
+    for size in (5, 3, 2):
+        name = f"test_{size}.py"
+        files[name] = f"""
+            import pytest
+            from probe import record
+
+            @pytest.mark.parametrize("i", range({size}))
+            def test_case(request, i): record(request)
+        """
+        groups.append([f"{name}::test_case[{i}]" for i in range(size)])
+
+    result = run(tmp_path, "native", files, "--dist=loadfile", trace=True)
+    large, medium, small = groups
+    result.check(0, large + medium + small)
+    result.check_workers()
+    for calls in (large, medium + small):
+        worker = owner(result, *calls)
+        events = [e for e in result.events if e.worker == worker]
+        assert [e.nodeid for e in events if e.phase == "call"] == calls
+        assert [e.phase for e in events if e.phase.startswith("next=")] == [
+            f"next={node}" for node in calls[1:] + ["end"]
+        ]
+    for group in groups:
+        worker = owner(result, *group)
+        trace = rf"burst: {worker} took task \d+: {re.escape(group[0])}"
+        assert re.search(trace, result.output)
+
+
 @pytest.mark.parametrize("mode", MODES)
 def test_only_whole_unstarted_units_can_be_stolen(tmp_path, mode):
     # Block the first worker inside a unit until its peer finishes every

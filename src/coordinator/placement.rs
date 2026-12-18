@@ -169,12 +169,28 @@ impl<'a> Execution<'a> {
     fn new(workers: usize, items: &'a Manifest) -> Result<Self> {
         // A single worker satisfies every placement key. Grouping or sorting
         // would undo collection hooks that interleave files or classes.
-        let units = if workers == 1 {
+        let mut units = if workers == 1 {
             vec![(0..items.len()).collect()]
         } else {
             units(items)
         };
         let mut scheduler = Scheduler::new(2 * workers)?;
+        // Round-robin admission pairs slot i with i + workers. When every
+        // unit fits in these slots, no later steal can rebalance the pairs.
+        // Pair the largest reservations with the smallest active units only
+        // if this strictly lowers the maximum item count on any worker.
+        if workers < units.len() && units.len() <= 2 * workers {
+            let (active, reserved) = units.split_at_mut(workers);
+            let peak = active[0].len() + reserved[0].len();
+            if active
+                .iter()
+                .rev()
+                .zip(reserved.iter())
+                .all(|(a, b)| a.len() + b.len() < peak)
+            {
+                active.sort_by_key(Vec::len);
+            }
+        }
         for id in 0..units.len() {
             scheduler.enqueue(id as u64, None, None)?;
         }
@@ -278,7 +294,7 @@ impl<'a> Execution<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::units;
+    use super::{units, Execution, Manifest};
 
     #[test]
     fn preserves_occurrences_and_separates_unmarked_items_from_named_groups() {
@@ -290,5 +306,46 @@ mod tests {
             ("test".into(), Some("test".into())),
         ];
         assert_eq!(units(&items), [vec![1, 4], vec![0], vec![2], vec![3]]);
+    }
+
+    // Label the units a, b, ... and claim the same two slots as dispatch.
+    fn initial_claims(workers: usize, sizes: &[usize]) -> Vec<String> {
+        let mut items = Manifest::new();
+        for (name, &size) in ('a'..).zip(sizes) {
+            items.extend((0..size).map(|i| (format!("{name}::{i}"), Some(name.to_string()))));
+        }
+        let mut run = Execution::new(workers, &items).unwrap();
+        run.lanes
+            .iter()
+            .map(|lane| {
+                let next = run.scheduler.next(lane.other_slot(workers)).unwrap();
+                [lane.reserved, next]
+                    .into_iter()
+                    .flatten()
+                    .map(|task| {
+                        assert_eq!(task.stolen_from, None);
+                        let first = run.units[task.id as usize][0];
+                        items[first].1.as_deref().unwrap()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pairs_largest_reservations_with_smallest_active_units() {
+        assert_eq!(initial_claims(2, &[9, 6, 5]), ["bc", "a"]);
+        assert_eq!(initial_claims(2, &[9, 6, 5, 1]), ["bc", "ad"]);
+        // Keep b before c when their equal sizes move ahead of a.
+        assert_eq!(initial_claims(3, &[9, 6, 6, 5, 4]), ["bd", "ce", "a"]);
+    }
+
+    #[test]
+    fn keeps_assignment_order_when_the_peak_ties_or_work_can_be_stolen() {
+        assert_eq!(initial_claims(2, &[3, 3, 3, 3]), ["ac", "bd"]);
+        assert_eq!(initial_claims(2, &[9, 6, 5, 5]), ["ac", "bd"]);
+        assert_eq!(initial_claims(3, &[9, 9, 7, 6, 6]), ["ad", "be", "c"]);
+        // The worker finishing b first can still claim the fifth unit.
+        assert_eq!(initial_claims(2, &[10, 9, 8, 4, 4]), ["ac", "bd"]);
     }
 }

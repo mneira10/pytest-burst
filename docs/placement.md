@@ -138,11 +138,15 @@ hooks and conftests workers might miss at startup keep the run serial.
   terminal's deselection count. A fully deselected run exits with code 5.
   A missing node exits with code 4. Burst reports the same collection
   diagnostic only once across workers.
-- With multiple workers, Rust schedules whole units, largest item counts
-  first, preserving collection order within each unit. Each worker reserves
-  up to one more unit so pytest sees the actual next item for teardown. Idle
-  workers can steal only entire unclaimed units. Set `PYTEST_BURST_TRACE=1`
-  to see assignments and steals, identified by the first node ID in a unit.
+- With multiple workers, Rust starts with the largest units by item count
+  and keeps collection order within each unit. Each worker reserves up to
+  one more unit so pytest sees the actual next item for teardown. If all
+  units fit in these slots, Burst pairs larger reservations with smaller
+  active units when that lowers the maximum item count assigned to any
+  worker. Test and fixture durations can still vary.
+- Idle workers can steal only entire unclaimed units. Set
+  `PYTEST_BURST_TRACE=1` to see assignments and steals, identified by the
+  first node ID in a unit.
 - A single unit can use only one worker. Different units may use the same
   worker. Worker assignments and execution order can differ from xdist.
   Pytest controls fixture caching. Session fixtures are local to a worker,
