@@ -118,12 +118,17 @@ file, use `--dist=loadscope` or `--dist=loadgroup` to let independent classes
 or groups run on different workers.
 
 Burst recognizes the installed pytest11 entry points for **pytest-mock**,
-**Faker**, **pytest-cov**, [**Hypothesis**](docs/hypothesis.md),
+**Faker**, **platformdirs 4.15.1**, **pytest-cov**, [**Hypothesis**](docs/hypothesis.md),
 [**pytest-socket**](docs/pytest-socket.md) and
 [**pytest-randomly**](docs/randomly.md). It checks the distribution, module
-and registered hooks. Explicit `-p pytest_mock`, `-p faker`, `-p pytest_cov`,
-`-p hypothesispytest`, `-p socket` and `-p randomly` also reach workers with
-plugin autoload disabled.
+and registered hooks. Explicit `-p pytest_mock`, `-p faker`, `-p platformdirs`,
+`-p pytest_cov`, `-p hypothesispytest`, `-p socket` and `-p randomly` also reach
+workers with plugin autoload disabled.
+
+On Python 3.11+, the `platformdirs_isolated` fixture redirects platformdirs
+lookups to each test's `tmp_path` and restores them at teardown. The usual
+[coverage limits](docs/coverage.md) still apply. Bare `--cov` and project
+coverage.py settings each trigger serial fallback.
 
 With Hypothesis 6.177.0, Burst switches worksteal to `loadfile` so every
 worker sees the same project modules when Hypothesis gathers constants.
