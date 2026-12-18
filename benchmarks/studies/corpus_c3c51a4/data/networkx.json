@@ -1,0 +1,109 @@
+{
+  "machine": {
+    "os": "Linux",
+    "arch": "x86_64",
+    "logical_cpus": 16,
+    "affinity": [2, 3, 4, 5],
+    "python": "3.12.14",
+    "packages": {"pytest": "9.2.0", "pytest-xdist": "3.9.0", "pytest-burst": "0.1.0"}
+  },
+  "packages": {
+    "networkx": "3.7.1rc0.dev0",
+    "Pygments": "2.21.0",
+    "setuptools": "84.2.1",
+    "execnet": "2.1.2",
+    "pytest-cov": "7.1.0",
+    "pluggy": "1.7.0",
+    "iniconfig": "2.3.1",
+    "packaging": "26.4",
+    "pytest-burst": "0.1.0",
+    "pytest-xdist": "3.9.0",
+    "pytest": "9.2.0",
+    "coverage": "7.18.0"
+  },
+  "collection": {
+    "engine": "serial",
+    "command": ["pytest", "-n", "auto", "--doctest-modules", "--durations=10", "--pyargs", "networkx", "-p", "no:burst", "-n", "0", "--collect-only"],
+    "load1": 0.5263671875,
+    "exit_status": 0,
+    "exit_ns": 8044027304,
+    "plugins": [["pytest_cov", "pytest-cov"]]
+  },
+  "samples": [
+    {
+      "engine": "serial",
+      "round": 1,
+      "command": ["pytest", "-n", "auto", "--doctest-modules", "--durations=10", "--pyargs", "networkx", "-p", "no:burst", "-n", "0"],
+      "load1": 1.06396484375,
+      "exit_status": 0,
+      "exit_ns": 81792577221,
+      "plugins": [["pytest_cov", "pytest-cov"]],
+      "automatic_loadfile": false,
+      "mode": "serial",
+      "workers": 0,
+      "active_executors": 1,
+      "calls": 9650,
+      "executors": {"main": {"calls": 9650, "first_call_ns": 7766828277}},
+      "first_setup_ns": 7765864733,
+      "selection_sha256": "20951d61bec4183d292517b2464beeae3052442bae156e436562ac262a1b5c49",
+      "outcomes_sha256": "2d56d789bd59fc9b93198d691032e131f97b1c709b7701102821959f49a65362"
+    },
+    {
+      "engine": "xdist",
+      "round": 1,
+      "command": ["pytest", "-n", "auto", "--doctest-modules", "--durations=10", "--pyargs", "networkx", "-p", "no:burst"],
+      "load1": 1.01318359375,
+      "exit_status": 0,
+      "exit_ns": 50715377531,
+      "plugins": [["pytest_cov", "pytest-cov"]],
+      "automatic_loadfile": false,
+      "mode": "parallel",
+      "workers": 2,
+      "active_executors": 2,
+      "calls": 9650,
+      "executors": {"gw1": {"calls": 6461, "first_call_ns": 8693489650}, "gw0": {"calls": 3189, "first_call_ns": 8692240550}},
+      "first_setup_ns": 8690876953,
+      "selection_sha256": "20951d61bec4183d292517b2464beeae3052442bae156e436562ac262a1b5c49",
+      "outcomes_sha256": "2d56d789bd59fc9b93198d691032e131f97b1c709b7701102821959f49a65362"
+    },
+    {
+      "engine": "burst",
+      "round": 1,
+      "command": ["pytest", "-n", "auto", "--doctest-modules", "--durations=10", "--pyargs", "networkx", "-p", "no:xdist", "-p", "no:xdist.looponfail"],
+      "load1": 1.77490234375,
+      "exit_status": -15,
+      "exit_ns": 32609445369,
+      "fallback": "--pyargs requires regular pytest"
+    }
+  ],
+  "selected": 9883,
+  "selection_sha256": "20951d61bec4183d292517b2464beeae3052442bae156e436562ac262a1b5c49",
+  "reference": {
+    "engine": "serial",
+    "command": ["pytest", "-n", "auto", "--doctest-modules", "--durations=10", "--pyargs", "networkx", "-p", "no:burst", "-n", "0"],
+    "load1": 0.599609375,
+    "exit_status": 0,
+    "exit_ns": 82385775620,
+    "plugins": [["pytest_cov", "pytest-cov"]],
+    "automatic_loadfile": false,
+    "mode": "serial",
+    "workers": 0,
+    "active_executors": 1,
+    "calls": 9650,
+    "executors": {"main": {"calls": 9650, "first_call_ns": 7860714634}},
+    "first_setup_ns": 7859772188,
+    "selection_sha256": "20951d61bec4183d292517b2464beeae3052442bae156e436562ac262a1b5c49",
+    "outcomes_sha256": "2d56d789bd59fc9b93198d691032e131f97b1c709b7701102821959f49a65362"
+  },
+  "outcomes_sha256": "2d56d789bd59fc9b93198d691032e131f97b1c709b7701102821959f49a65362",
+  "error": "round 1 burst: pytest exit status -15",
+  "campaign": {
+    "manifest": "0d7818e9b9c0294a1b29e501cc1daee25dd0e674a2cde73f03dff9a322b5638c",
+    "wheel": "dba99e81890ba24425c38de4fd6e19c2dd0007f0636f3dbec0d9d60c44789f73",
+    "repeats": 3,
+    "timeout": 600,
+    "python": "3.12.14 (main, Sep  1 2026, 14:16:52) [Clang 22.1.3 ]",
+    "sandbox_umask": "0022"
+  },
+  "revision": "09a2bf00d4a8f1c1fc468751acce84eeafd60a83"
+}
