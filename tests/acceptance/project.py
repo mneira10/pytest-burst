@@ -10,6 +10,7 @@ import sys
 import sysconfig
 import time
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -146,17 +147,27 @@ def run(tmp_path, runner, files, *args, barrier=False, trace=False, interrupt=Fa
     if trace:
         env["PYTEST_BURST_TRACE"] = "1"
 
-    # Keep stderr (including native diagnostics) and avoid pipe backpressure
-    # while waiting for a test body to signal readiness for SIGINT.
+    # Use files to avoid pipe backpressure while waiting for the SIGINT
+    # signal point. Pytest progress on stdout can otherwise land between
+    # writes of a single scheduler trace on stderr.
     log = tmp_path / "output.log"
+    diagnostics = tmp_path / "stderr.log"
+
+    def read_output():
+        output = log.read_text(encoding="utf-8", errors="replace")
+        if trace:
+            output += "\n" + diagnostics.read_text(encoding="utf-8", errors="replace")
+        return output
+
     with (
         log.open("wb") as out,
+        diagnostics.open("wb") if trace else nullcontext(subprocess.STDOUT) as err,
         subprocess.Popen(
             command,
             env=env,
             cwd=tmp_path,
             stdout=out,
-            stderr=subprocess.STDOUT,
+            stderr=err,
             start_new_session=os.name == "posix",
         ) as process,
     ):
@@ -166,20 +177,20 @@ def run(tmp_path, runner, files, *args, barrier=False, trace=False, interrupt=Fa
                 while not (tmp_path / "interrupt-now").exists():
                     if process.poll() is not None or time.monotonic() >= deadline:
                         pytest.fail(
-                            f"No interrupt signal point reached\n{log.read_text()}"
+                            f"No interrupt signal point reached\n{read_output()}"
                         )
                     time.sleep(0.02)
                 process.send_signal(signal.SIGINT)
             process.wait(timeout=45)
         except subprocess.TimeoutExpired:
-            pytest.fail(f"{command} timed out\n{log.read_text(errors='replace')}")
+            pytest.fail(f"{command} timed out\n{read_output()}")
         finally:
             if process.poll() is None:
                 if os.name == "posix":
                     os.killpg(process.pid, signal.SIGKILL)
                 else:
                     process.kill()
-    output = log.read_text(encoding="utf-8", errors="replace")
+    output = read_output()
     print(" ".join(command), output, sep="\n")
     events = [
         Event(**json.loads(line))
