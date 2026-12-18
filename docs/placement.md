@@ -90,6 +90,31 @@ and marks deterministic. An explicit placement mode still allows more
 complex `pytest_collection_modifyitems` hooks if all other checks pass.
 Choose it only when the hook can safely run once on every worker.
 
+## Project file exclusions
+
+When an already loaded `conftest.py` defines a supported `collect_ignore`
+list, worksteal switches to `loadfile`. Explicit placement modes keep their
+usual grouping. Each worker gives pytest the original targets so an explicit
+file, node ID or directory still takes precedence over an exclusion. Pytest
+applies the nearest list to discovered children, relative to the conftest
+that defines it. A nested empty list can override a parent's exclusions.
+
+```python
+import sys
+
+collect_ignore = ["generated"]
+if sys.version_info[:2] < (3, 14):
+    collect_ignore.append("test_new_syntax.py")
+```
+
+Use a literal list of relative paths. Burst also recognizes a single
+`append` or `extend` per Python version guard using `<` or `>=` with a
+major and minor version. A guard can use a directly imported boolean
+defined by such a comparison in an already loaded Python module. Burst
+checks the source and loaded values before dispatch. Computed paths,
+other conditions, `collect_ignore_glob`, custom `pytest_ignore_collect`
+hooks and conftests workers might miss at startup keep the run serial.
+
 ## Execution and limits
 
 - Each worker collects the full selection once before execution. This costs

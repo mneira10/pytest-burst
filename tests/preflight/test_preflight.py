@@ -390,13 +390,65 @@ def test_ambiguous_selectors_are_rejected_in_preflight(tmp_path, first, second):
             ),
             "pytest_collection_modifyitems",
         ),
-        ("collect_ignore = ['test_a.py']", "collect_ignore"),
+        ("collect_ignore = ['test_*.py']", "collect_ignore"),
         ("collect_ignore_glob = ['test_*.py']", "collect_ignore_glob"),
     ],
 )
 def test_registered_collection_extensions(tmp_path, source, risk):
     write(tmp_path / "conftest.py", source)
     assert risk in decide(tmp_path, "--dist=worksteal")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "collect_ignore = 'test_a.py'",
+        "from pathlib import Path\ncollect_ignore = [Path('test_a.py')]",
+        "collect_ignore = ['../test_a.py']",
+        "collect_ignore = [str('test_a.py')]",
+        "collect_ignore = []\nif False: collect_ignore.append('test_a.py')",
+        "collect_ignore = []\nalias = collect_ignore",
+        "collect_ignore = []\nif False: globals()['collect_ignore'].clear()",
+        "collect_ignore = []\nmatch []:\n    case [collect_ignore]: pass",
+        "class Paths(list):\n    def __iter__(self): assert False\ncollect_ignore = Paths()",
+        "collect_ignore = []\ncollect_ignore_glob = []",
+    ],
+)
+def test_unsupported_collect_ignore_stays_serial_even_with_placement(tmp_path, source):
+    write(tmp_path / "conftest.py", source)
+    assert "collect_ignore" in decide(tmp_path, "--dist=loadfile")
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "import os\nENABLED = 'PYTEST_BURST_WORKER' in os.environ",
+        "import sys\nENABLED = sys.version_info[:2] >= (3, 14)\nif False: ENABLED = True",
+        "import sys\nENABLED = sys.version_info[:2] >= (3, 14)\ndel __file__",
+    ],
+)
+def test_collect_ignore_requires_a_verifiable_version_flag(tmp_path, flag):
+    write(tmp_path / "compat.py", flag)
+    write(
+        tmp_path / "conftest.py",
+        """
+        from compat import ENABLED
+        collect_ignore = []
+        if not ENABLED:
+            collect_ignore.extend(["test_a.py"])
+        """,
+    )
+    assert "collect_ignore" in decide(tmp_path, "--dist=worksteal")
+
+
+def test_collect_ignore_does_not_enable_other_hooks_or_hide_conftests(tmp_path):
+    conftest = tmp_path / "conftest.py"
+    settings = "collect_ignore = ['pkg/conftest.py']\n"
+    write(conftest, settings + "def pytest_configure(config): pass")
+    assert "pytest_configure" in decide(tmp_path, "--dist=worksteal")
+    write(conftest, settings)
+    write(tmp_path / "pkg/conftest.py", "raise AssertionError('early import')")
+    assert "unloaded conftest" in decide(tmp_path, "--dist=loadscope")
 
 
 @pytest.mark.parametrize(
