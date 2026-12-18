@@ -138,6 +138,43 @@ def test_probe_rejects_subtest_phase_on_an_ordinary_report(monkeypatch):
         probe["pytest_runtest_logreport"](SimpleNamespace(when="subtest"))
 
 
+@pytest.mark.parametrize(
+    "plugin, local, attempt, phase",
+    [
+        ("pytest-rerunfailures", True, 0, "deferred_setup"),
+        ("pytest-rerunfailures", True, 1, "setup"),
+        ("pytest-rerunfailures", False, 0, "setup"),
+        ("other", True, 0, "setup"),
+    ],
+)
+def test_probe_recognizes_buffered_first_attempt_only(
+    monkeypatch, tmp_path, plugin, local, attempt, phase
+):
+    trace = io.StringIO()
+    base = SimpleNamespace(
+        trace=trace,
+        pytest_sessionstart=lambda session: None,
+        pytest_runtest_call=lambda item: None,
+        pytest_runtest_logreport=lambda report: trace.write("setup\tpassed\ta\n"),
+    )
+    monkeypatch.setitem(sys.modules, "_base_probe", base)
+    monkeypatch.setattr(os, "environ", {"BURST_BENCH_PLUGIN_DIR": str(tmp_path)})
+    probe = runpy.run_path(str(run.HERE / "probe.py"))
+    manager = SimpleNamespace(
+        list_plugin_distinfo=lambda: [(None, SimpleNamespace(project_name=plugin))],
+        get_name=lambda p: "rerunfailures",
+    )
+    config = SimpleNamespace(
+        pluginmanager=manager, add_cleanup=lambda f: None, getoption=lambda *a, **k: 2
+    )
+    probe["pytest_sessionstart"](SimpleNamespace(config=config))
+    if local:
+        probe["pytest_runtest_call"](None)
+    report = SimpleNamespace(when="setup", nodeid="a", outcome="passed", rerun=attempt)
+    probe["pytest_runtest_logreport"](report)
+    assert trace.getvalue() == f"{phase}\tpassed\ta\n"
+
+
 @pytest.mark.skipif(pytest.version_tuple[0] < 9, reason="built-in pytest subtests")
 def test_subtest_reports_match_across_serial_and_xdist(tmp_path, monkeypatch):
     pytest.importorskip("xdist")

@@ -92,6 +92,12 @@ Remote resources can still fail offline.
   requirements file or additional packages. Jobs without a requirements
   file use pytest 9.2.0 and xdist 3.9.0. The cutoff and recorded versions
   help reproduce resolution. Transitive dependencies lack a hash lock.
+* Build creates empty environments during its tests. Its recipe also fetches
+  three wheels from PyPI for offline pip and uv installs. The runner checks
+  their names and SHA-256 digests against `[build.wheelhouse]` at fetch and
+  again after building the checkout. The backend stays in an isolated build
+  environment. All three engines use the same read-only wheel directory
+  with package indexes disabled. Other recipes keep their usual settings.
 * Separate network namespaces isolate the offline project build and tests.
   The runner installs the checkout without fetching dependencies, runs
   `uv pip check` and any listed local preparation, then mounts the prepared

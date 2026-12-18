@@ -50,7 +50,14 @@ revision = "acd4701f6321b91023ed912f3719124413e0c376"
 evidence = "tox.toml#L23-L35"
 command = "pytest -ra --cov --cov-config pyproject.toml --cov-report=html:/tmp/htmlcov --cov-context=test --cov-report=xml:/tmp/coverage.xml --cov-report term-missing -n auto"
 group = "test"
-note = "Packaging frontend. Expand tox report paths. Nested builds may need network access."
+note = "Packaging frontend. Expand tox report paths. Stage wheels for the tests' isolated pip and uv installs."
+
+# PyPI file paths and SHA-256 digests for nested builds, not test-environment
+# requirements. The test-flit fixture needs flit_core <4 and Build needs >=3.11.
+[build.wheelhouse]
+"f2/65/b6ba90634c984a4fcc02c7e3afe523fef500c4980fec67cc27536ee50acf/flit_core-3.12.0-py3-none-any.whl" = "e7a0304069ea895172e3c7bb703292e992c5d1555dd1233ab7b5621b5b69e62c"
+"ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl" = "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+"60/3f/3e3f8fd0919249b0200c80fbc4f9a1e70be19f9883da71dfb7f8b9ab8aca/tomli-2.5.0-py3-none-any.whl" = "32a7b79ac57a2e83670ce329ccf675798bc5a2094783a63676866b70503f2e2b"
 
 [datasette]
 repo = "simonw/datasette"

@@ -93,6 +93,10 @@ launch nested pytest during early plugin loading or fallback collection.
    the number and order of subtest outcomes within each parent call. It
    counts the parent once and rejects duplicate parent reports. It does
    not compare subtest messages or parameters. Test order may differ.
+   In the corpus, pytest-rerunfailures can delay all phase reports for a
+   marked test. The adapter identifies a passed setup on attempt zero.
+   The reader accepts it immediately after that test's single call hook.
+   Actual retries, missing reports and duplicate calls fail validation.
    The probe observes pytest's call hook and cannot inspect arbitrary code
    inside a test.
 4. A Burst fallback diagnostic must coincide with a validated local execution

@@ -42,9 +42,10 @@ def _save_assignment():
 
 
 def pytest_sessionstart(session):
-    global burst_worker, current, selected, first_call
+    global burst_worker, current, selected, first_call, rerunfailures
     base.pytest_sessionstart(session)
     first_call = None
+    rerunfailures = False
     if directory := os.environ.get("BURST_BENCH_PLUGIN_DIR"):
         manager = session.config.pluginmanager
         plugins = sorted(
@@ -52,6 +53,7 @@ def pytest_sessionstart(session):
             for plugin, dist in manager.list_plugin_distinfo()
             if manager.get_name(plugin) not in {"burst", "xdist", "xdist.looponfail"}
         )
+        rerunfailures = ("rerunfailures", "pytest-rerunfailures") in plugins
         path = Path(directory) / os.environ.get("PYTEST_XDIST_WORKER", "main")
         session.config.add_cleanup(
             lambda: path.write_text(json.dumps([plugins, first_call]), encoding="utf-8")
@@ -109,6 +111,19 @@ def pytest_runtest_logreport(report):
         phase = "subtest"
     elif phase == "subtest":
         raise ValueError("unexpected subtest report type")
+    elif phase == "deferred_setup":
+        raise ValueError("unexpected setup report type")
+    elif (
+        phase == "setup"
+        and rerunfailures
+        and first_call is not None
+        and getattr(report, "rerun", None) == 0
+        and report.outcome == "passed"
+        and not xfail
+    ):
+        # pytest-rerunfailures buffers phase reports for marked items even
+        # when the first attempt passes. Controllers have no local call.
+        phase = "deferred_setup"
     elif not xfail:
         return base.pytest_runtest_logreport(report)
     outcome = "x" + report.outcome if xfail else report.outcome
