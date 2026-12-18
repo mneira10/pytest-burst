@@ -26,6 +26,40 @@ requested and includes per-property statistics in JUnit XML. With the
 optional Hypothesis codemods dependency, it can also suggest a patch with
 failing examples.
 
+## Profiles in `pytest_configure`
+
+Burst recognizes a single, undecorated project hook that registers and
+loads one named profile in a startup `conftest.py`. Import the names
+directly, as in this example.
+
+```python
+from datetime import timedelta
+from hypothesis import HealthCheck, settings
+
+
+def pytest_configure(config):
+    settings.register_profile(
+        "local",
+        settings(
+            deadline=timedelta(milliseconds=500),
+            suppress_health_check=[HealthCheck.too_slow],
+        ),
+    )
+    settings.load_profile("local")
+```
+
+Use the same literal name in both calls. Options can go directly on
+`register_profile` or inside `settings(...)`. Burst recognizes literal
+`max_examples`, `derandomize`, `database=None`, numeric or disabled deadlines,
+`timedelta` with numeric keyword arguments, and lists or tuples of
+`HealthCheck` members. Ordinary fixtures with literal parameters can share
+the conftest.
+
+Burst inspects the loaded hook and its source without calling it again.
+Pytest runs it once per process before the installed plugin applies CLI
+overrides. Conditional hooks, helper calls, reads of worker state, other
+settings and extra statements in the hook keep the run on regular pytest.
+
 ## When Burst uses regular pytest
 
 Burst checks the installed distribution, version, plugin hooks and options.
