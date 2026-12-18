@@ -22,6 +22,12 @@ WORKER_PLUGINS = {
     ),
     "randomly": ("pytest-randomly", "pytest_randomly", _randomly.hooks_for),
     "faker": ("faker", "faker.contrib.pytest.plugin", set()),
+    # Only the opt-in, function-scoped platformdirs_isolated(tmp_path) fixture.
+    "platformdirs": (
+        "platformdirs",
+        "platformdirs.pytest_plugin",
+        lambda version: set() if version == "4.15.1" else None,
+    ),
     "socket": (
         "pytest-socket",
         "pytest_socket",
@@ -139,6 +145,8 @@ def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str |
         return reason
     if name == "hypothesispytest":
         return worker_loading_reason(config, name) or _hypothesis.unsupported(config)
+    if name == "platformdirs":
+        return worker_loading_reason(config, name)
     if name == "pytest_cov":
         options = {
             key: value
