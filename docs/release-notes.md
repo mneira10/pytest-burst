@@ -45,6 +45,15 @@ Burst checks the installed pytest entry points for these plugins.
   test's `tmp_path` and restores them at teardown, even after a failure.
   With autoload disabled, use `-p platformdirs`. Other plugin versions and
   local modules that shadow the plugin trigger serial fallback.
+- [pytest-asyncio 1.5.0 and AnyIO 4.16.0](async.md) run their own hooks
+  on workers. Both pytest-asyncio loop defaults must be `function`. An
+  unset fixture loop scope triggers serial fallback. AnyIO must discover
+  only asyncio and can use auto mode only without pytest-asyncio. Custom
+  loop factory hooks and module doctests with either plugin run serially.
+- [pytest-accept 0.3.1](pytest-accept.md) runs ordinary Python tests on
+  workers. With this plugin, `--accept`, `--accept-copy` and
+  `--doctest-modules` use serial pytest. Loading pytest-timeout 2.4.0
+  keeps execution serial even with `--timeout=0`.
 
 ### Selection and placement
 
@@ -112,10 +121,17 @@ to serial pytest. All 20 passed collection, but 16 attempts were incomplete.
 Nine serial references exited nonzero, four timed out and three attempts
 stopped during the first Burst run because of thermal throttling.
 
-The laptop also throttled during the Click and attrs comparisons. The
-second campaign predates the failure-limit, doctest, `--pyargs`, placement
-and platformdirs changes in PRs #37–41. Their effect on these projects
-remains unmeasured.
+The laptop also throttled during the second campaign's Click and attrs
+comparisons. That campaign predates the failure-limit, doctest, `--pyargs`,
+placement and platformdirs changes in PRs #37–41.
+
+The [partial campaign at `ee17ca8`](../benchmarks/studies/corpus_ee17ca8/README.md)
+added 60-second rests between pytest invocations. Click was faster and
+attrs was slower. Dateutil and Build passed their serial references and
+fell back to serial pytest for coverage options. Sustained throttling
+stopped Black during its first timed serial run, leaving one incomplete
+attempt and 15 unattempted projects. The partial score is one win out
+of 20 (5%).
 
 **0.1.0 remains unpublished.** Maintainers still need to
 [rehearse the release](releasing.md), verify the source distribution and

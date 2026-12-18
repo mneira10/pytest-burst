@@ -152,6 +152,17 @@ With pytest-randomly, Burst shares the resolved seed across workers and
 collects the full selection for shuffling. Use `--randomly-dont-reorganize`
 to keep per-test reseeding while streaming files.
 
+For [async tests](docs/async.md), pytest-asyncio 1.5.0 needs function-scoped
+test and fixture loop defaults. Set `asyncio_default_fixture_loop_scope = function`
+explicitly. AnyIO 4.16.0 must discover only asyncio. AnyIO auto mode with
+pytest-asyncio, custom loop factory hooks and module doctests with either
+plugin trigger serial fallback.
+
+[pytest-accept 0.3.1](docs/pytest-accept.md) supports ordinary Python tests
+on workers. Snapshot updates (`--accept` or `--accept-copy`) and module
+doctests with this plugin run serially. Loading pytest-timeout 2.4.0 also
+forces serial execution, even with `--timeout=0`.
+
 ### When Burst falls back
 
 In these common cases, Burst explains why it is switching to **serial pytest
@@ -214,6 +225,12 @@ comparisons. Three rounds on this host cannot establish a repeatable speedup.
 
 The second campaign predates the changes to failure limits, module doctests,
 `--pyargs`, placement and platformdirs in [the unreleased notes](docs/release-notes.md).
+
+The [partial campaign at `ee17ca8`](benchmarks/studies/corpus_ee17ca8/README.md)
+stopped for sustained throttling during Black's first timed serial run.
+Click was faster, attrs was slower, and dateutil and Build fell back to
+serial pytest for coverage options. Black was incomplete and 15 projects
+were unattempted. The score retains all 20 pins, with one observed win (5%).
 
 ### Next priorities
 
