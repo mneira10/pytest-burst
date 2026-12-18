@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -15,7 +15,7 @@ pub(crate) struct Task {
 
 enum Phase {
     Collecting,
-    CollectingPlacement,
+    CollectingPlacement { doctest_modules: bool },
     Preparing,
     Prepared,
     Releasing,
@@ -41,9 +41,9 @@ impl Task {
         }
     }
 
-    pub fn placement(id: u64) -> Self {
+    pub fn placement(id: u64, doctest_modules: bool) -> Self {
         Self {
-            phase: Phase::CollectingPlacement,
+            phase: Phase::CollectingPlacement { doctest_modules },
             ..Self::new(id)
         }
     }
@@ -121,11 +121,13 @@ impl Task {
         match (&mut self.phase, event) {
             // A placement manifest permits collection reports and completion
             // only. Executing an item requires a separate unit assignment.
-            (Phase::CollectingPlacement, WorkerEvent::Placement { .. }) => {
-                self.selection = Some(Selection::new(&[])?);
+            (Phase::CollectingPlacement { doctest_modules }, WorkerEvent::Placement { .. }) => {
+                let mut selection = Selection::new(&[])?;
+                selection.doctest_modules = *doctest_modules;
+                self.selection = Some(selection);
                 self.phase = Phase::Running;
             }
-            (Phase::CollectingPlacement, _) => {
+            (Phase::CollectingPlacement { .. }, _) => {
                 return Err("missing placement acknowledgement".into());
             }
             (Phase::Preparing, WorkerEvent::Prepared { .. }) => self.phase = Phase::Prepared,
@@ -178,14 +180,23 @@ impl Task {
     }
 }
 
+// Only the two built-in file collectors can share a collection node ID.
+#[derive(Clone, Copy)]
+enum Collector {
+    Module,
+    DoctestModule,
+    Complete,
+}
+
 struct Selection {
     nodeids: Vec<String>,
     repeated: HashSet<String>,
-    collectors: HashSet<String>,
+    collectors: HashMap<String, Collector>,
     index: usize,
     expected: &'static str,
     test_failed: bool,
     collection_failed: bool,
+    doctest_modules: bool,
 }
 
 impl Selection {
@@ -203,11 +214,12 @@ impl Selection {
         Ok(Self {
             nodeids: nodeids.to_vec(),
             repeated,
-            collectors: HashSet::new(),
+            collectors: HashMap::new(),
             index: 0,
             expected: "setup",
             test_failed: false,
             collection_failed: false,
+            doctest_modules: false,
         })
     }
 
@@ -219,14 +231,43 @@ impl Selection {
         if data.get("when").is_some_and(|when| when != "collect") {
             return Err("invalid collection report phase".into());
         }
-        if !self.collectors.insert(nodeid.to_owned()) {
-            return Err(format!("duplicate collection report for {nodeid:?}"));
+        let collector = match data.get("_burst_collector") {
+            None => Collector::Complete,
+            Some(tag)
+                if self.doctest_modules
+                    && nodeid.ends_with(".py")
+                    && !nodeid.contains("::")
+                    && outcome != "passed"
+                    && data["$report_type"] == "CollectReport" =>
+            {
+                match tag.as_str() {
+                    Some("Module") => Collector::Module,
+                    Some("DoctestModule") => Collector::DoctestModule,
+                    _ => return Err("invalid module collector".into()),
+                }
+            }
+            _ => return Err("unexpected module collector".into()),
+        };
+        match self.collectors.entry(nodeid.to_owned()) {
+            Entry::Vacant(entry) => {
+                entry.insert(collector);
+            }
+            Entry::Occupied(mut entry) => match (*entry.get(), collector) {
+                (Collector::Module, Collector::DoctestModule)
+                | (Collector::DoctestModule, Collector::Module) => {
+                    entry.insert(Collector::Complete);
+                }
+                _ => return Err(format!("duplicate collection report for {nodeid:?}")),
+            },
         }
         self.collection_failed |= outcome == "failed";
         Ok(())
     }
 
     fn report(&mut self, data: &Value, item_index: Option<usize>) -> Result<(), String> {
+        if data.get("_burst_collector").is_some() {
+            return Err("unexpected module collector on item report".into());
+        }
         let (nodeid, outcome, subtest) = report_fields(data, "TestReport")?;
         let expected = self
             .nodeids
@@ -368,6 +409,73 @@ mod tests {
         WorkerEvent::Checkpoint {
             task_id: 7,
             completed,
+        }
+    }
+
+    #[test]
+    fn only_doctest_placement_accepts_one_report_per_module_collector() {
+        let placement = |enabled| {
+            let mut task = Task::placement(7, enabled);
+            task.accept(&WorkerEvent::Placement {
+                task_id: 7,
+                items: vec![],
+                usage_errors: vec![],
+            })
+            .unwrap();
+            task
+        };
+        let event = |data| WorkerEvent::CollectReport { task_id: 7, data };
+        let module = json!({
+            "$report_type": "CollectReport", "nodeid": "test_broken.py",
+            "_burst_collector": "Module", "outcome": "failed",
+        });
+        let mut doctest = module.clone();
+        doctest["_burst_collector"] = json!("DoctestModule");
+        doctest["outcome"] = json!("skipped");
+        let mut plain = module.clone();
+        plain.as_object_mut().unwrap().remove("_burst_collector");
+        for (first, second) in [(&module, &doctest), (&doctest, &module)] {
+            let mut task = placement(true);
+            task.accept(&event(first.clone())).unwrap();
+            assert!(task.accept(&event(first.clone())).is_err());
+            let mut changed = first.clone();
+            changed["outcome"] = second["outcome"].clone();
+            assert!(task.accept(&event(changed)).is_err());
+            assert!(task.accept(&event(plain.clone())).is_err());
+            task.accept(&event(second.clone())).unwrap();
+            assert!(task.accept(&event(first.clone())).is_err());
+            assert!(task.accept(&event(second.clone())).is_err());
+            task.accept(&WorkerEvent::Done {
+                task_id: 7,
+                exitstatus: 2,
+                can_receive: None,
+            })
+            .unwrap();
+        }
+        let mut task = placement(true);
+        task.accept(&event(plain.clone())).unwrap();
+        assert!(task.accept(&event(plain)).is_err());
+        assert!(task.accept(&event(module.clone())).is_err());
+        assert!(placement(false).accept(&event(module.clone())).is_err());
+        assert!(selected().accept(&event(doctest.clone())).is_err());
+        let mut item = report("a", "setup", "passed");
+        if let WorkerEvent::Report { data, .. } = &mut item {
+            data["_burst_collector"] = json!("DoctestModule");
+        }
+        assert!(selected().accept(&item).is_err());
+        for (key, value) in [
+            ("_burst_collector", json!("Other")),
+            ("_burst_collector", json!(null)),
+            ("_burst_collector", json!(1)),
+            ("nodeid", json!("test.txt")),
+            ("nodeid", json!("test.py::fake.py")),
+            ("outcome", json!("passed")),
+            ("when", json!("setup")),
+            ("$report_type", json!("TestReport")),
+        ] {
+            let mut bad = doctest.clone();
+            bad[key] = value;
+            assert!(placement(true).accept(&event(bad)).is_err(), "{key}");
         }
     }
 

@@ -49,7 +49,6 @@ _FULL_RUN_OPTIONS = (
     "--pyargs",
     "--collect-in-virtualenv",
     "--keep-duplicates",
-    "--doctest-modules",
     "--doctest-glob",
     "--last-failed",
     "--failed-first",
@@ -569,6 +568,10 @@ def _target_reason(config: pytest.Config) -> str | None:
 
 def full_collection_reason(config: pytest.Config) -> str | None:
     """Explain why an approved worksteal run needs full worker collection."""
+    if config.getoption("doctestmodules", default=False):
+        # Pytest can collect examples outside python_files and can produce
+        # two independent module collectors for the same Python file.
+        return "--doctest-modules requires pytest's module collectors"
     if hooks := _project_hooks(config, config.hook.pytest_collection_modifyitems):
         return f"{hooks[0].plugin_name} implements pytest_collection_modifyitems"
     # Streaming turns discovered children into explicit file arguments,

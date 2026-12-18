@@ -39,6 +39,24 @@ def _collect(
     usage_errors = []
     try:
         config.hook.pytest_collection(session=session)
+        # Importing a non-test module can register a collector via
+        # pytest_plugins after controller preflight. Never dispatch or retry it.
+        hooks = config.pluginmanager.hook  # config.hook wraps path hooks on pytest 8.
+        if (
+            not session.testsfailed
+            and config.getoption("doctestmodules", default=False)
+            and worker._custom_hooks(
+                hooks.pytest_collect_directory,
+                hooks.pytest_collect_file,
+                hooks.pytest_pycollect_makemodule,
+                hooks.pytest_pycollect_makeitem,
+                hooks.pytest_make_collect_report,
+            )
+        ):
+            raise pytest.UsageError(
+                "pytest-burst: custom collector detected during --doctest-modules. "
+                "Use -n 0 to run serially."
+            )
     except pytest.UsageError as exc:
         # The coordinator forwards each diagnostic once across workers.
         usage_errors = [str(message) for message in exc.args]
@@ -62,7 +80,8 @@ def _collect(
     for data in worker.collect_reports:
         # An intervening bare file can refresh pytest's directory report.
         # Two selectors may then report the same failed collector twice.
-        key = data["nodeid"], data["outcome"]
+        # Module and DoctestModule can independently fail or skip one path.
+        key = data["nodeid"], data["outcome"], data.get("_burst_collector")
         if key in reported:
             continue
         reported.add(key)

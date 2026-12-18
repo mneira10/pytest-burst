@@ -72,6 +72,12 @@ def _worker_args(config: pytest.Config) -> list[str]:
         args.extend(_randomly.worker_args(config))
     if config.pluginmanager.hasplugin("hypothesispytest"):
         args.extend(_hypothesis.worker_args(config))
+    if config.getoption("doctestmodules", default=False):
+        args.extend(("--doctest-modules", f"--doctest-report={opt.doctestreport}"))
+        if opt.doctest_ignore_import_errors:
+            args.append("--doctest-ignore-import-errors")
+        if opt.doctest_continue_on_failure:
+            args.append("--doctest-continue-on-failure")
 
     for name in ("no:xdist", "no:xdist.looponfail"):
         args.extend(("-p", name))
@@ -208,6 +214,8 @@ def _replay(
 ) -> pytest.TestReport | pytest.CollectReport:
     hook = session.config.hook
     data = event["data"]
+    if event["type"] == "collect_report":
+        data.pop("_burst_collector", None)
     if data.get("_report_type") == "SubTestReport":
         report = _subtest_report(session.config, data)
     else:

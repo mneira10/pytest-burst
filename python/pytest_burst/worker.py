@@ -16,6 +16,7 @@ from typing import Any, Literal, TextIO
 
 import pytest
 from _pytest._io import TerminalWriter
+from _pytest.doctest import DoctestModule
 from _pytest.main import wrap_session
 from _pytest.pathlib import scandir
 from pytest import ExitCode
@@ -396,6 +397,13 @@ class Worker:
     @pytest.hookimpl(wrapper=True, trylast=True)
     def pytest_make_collect_report(self, collector: pytest.Collector):
         target = self._assigned_file
+        if target is None and self.config.getoption("doctestmodules", default=False):
+            # Even an unselected sibling (e.g. setup.py) may be inspected by
+            # pytest_collect_file. Leave the entire traversal to pytest.
+            report = yield
+            if not report.passed and type(collector) in (pytest.Module, DoctestModule):
+                report._burst_collector = type(collector).__name__
+            return report
         if target is None and isinstance(collector, pytest.Session):
             self._placement = _placement_reports(collector)
             try:
