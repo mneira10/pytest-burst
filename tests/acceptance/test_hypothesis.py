@@ -18,6 +18,220 @@ pytestmark = pytest.mark.skipif(
 
 EXPLICIT = ("-p", "hypothesispytest")
 
+PROFILE = """
+    from datetime import timedelta
+    from hypothesis import HealthCheck, settings
+    import pytest
+    from sys import dont_write_bytecode
+
+    @pytest.fixture(name="slots", params=(True, False))
+    def _slots(request):
+        return request.param
+
+    @pytest.fixture(name="frozen", params=(True, False))
+    def _frozen(request):
+        return request.param
+
+    def pytest_configure(config):
+        settings.register_profile("patient", settings(
+            suppress_health_check=[HealthCheck.too_slow],
+            deadline=timedelta(milliseconds=400),
+        ))
+        settings.load_profile("patient")
+
+    labels = []
+    if not dont_write_bytecode:
+        labels.extend(["cached"])
+"""
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_configure_profile_selection_and_failure(tmp_path, runner):
+    config = """
+        [tool.pytest]
+        strict = true
+        testpaths = ["tests"]
+        addopts = ["-ra", "--import-mode=importlib"]
+    """
+    if pytest.version_tuple < (9,):
+        config = """
+            [tool.pytest.ini_options]
+            testpaths = ["tests"]
+            addopts = "-ra --import-mode=importlib --strict-config --strict-markers"
+        """
+    # Check the profile before @given captures its settings, and on both workers.
+    source = (
+        PROBE
+        + """
+from datetime import timedelta
+from hypothesis import HealthCheck, given, settings, strategies as st
+
+assert settings.get_current_profile_name() == "patient"
+assert settings.default.deadline == timedelta(milliseconds=400)
+assert tuple(settings.default.suppress_health_check) == (HealthCheck.too_slow,)
+
+def test_excluded(request):
+    record(request)
+    assert False
+"""
+    )
+    files = {
+        "pyproject.toml": config,
+        "tests/conftest.py": PROFILE,
+        "tests/test_flags.py": source
+        + """
+def test_flags(request, slots, frozen):
+    record(request)
+""",
+        "tests/test_bug.py": source
+        + """
+@given(st.just(42))
+def test_bug(request, value):
+    if not hasattr(request.node, "seen"):
+        record(request)
+        request.node.seen = True
+    assert settings.default.deadline == timedelta(milliseconds=400)
+    assert value != 42, "profiled failure"
+""",
+    }
+    args = EXPLICIT if runner == "serial" else ()
+    result = run(tmp_path, runner, files, *args, "-k", "not excluded", "-v")
+    expected = [
+        f"tests/test_flags.py::test_flags[{slots}-{frozen}]"
+        for slots in (True, False)
+        for frozen in (True, False)
+    ]
+    result.check(1, [*expected, "tests/test_bug.py::test_bug"])
+    assert "hypothesis profile 'patient'" in result.output
+    assert "profiled failure" in result.output and "value=42" in result.output
+    if runner in BURST:
+        result.check_workers()
+        assert "switching from --dist=worksteal to --dist=loadfile" in result.output
+
+
+REGISTER = """\
+from hypothesis import settings
+
+def pytest_configure(config):
+    settings.register_profile("small", max_examples=3, deadline=None, database=None)
+    settings.load_profile("small")
+"""
+
+
+def test_configure_profile_precedes_plugin_overrides(tmp_path):
+    source = """
+        from hypothesis import Verbosity, settings
+        from probe import record
+
+        def test_options(request):
+            record(request)
+            assert settings.default.max_examples == 3
+            assert settings.default.verbosity is Verbosity.verbose
+            assert settings.default.deadline is None
+            assert settings.default.database is None
+    """
+    files = {"conftest.py": REGISTER, "test_a.py": source, "test_b.py": source}
+    for runner in ("serial", "plugin"):
+        result = run(
+            tmp_path / runner,
+            runner,
+            files,
+            *EXPLICIT,
+            "--hypothesis-profile=small",
+            "--hypothesis-verbosity=verbose",
+        )
+        result.check(0, ["test_a.py::test_options", "test_b.py::test_options"])
+        if runner == "plugin":
+            result.check_workers()
+
+
+@pytest.mark.parametrize(
+    "conftest",
+    [
+        REGISTER
+        + """
+    from pathlib import Path
+    with Path("effect").open("a") as log:
+        log.write("once")
+""",
+        REGISTER + "    global configured\n    configured = True",
+        REGISTER + '    settings._current_profile = "small"',
+        REGISTER.replace("=3", "=3 if config.option.numprocesses else 1"),
+        REGISTER.replace("=3", "=int('3')"),
+        REGISTER.replace("=3", "=3, observability=False"),
+        REGISTER.replace('load_profile("small")', 'load_profile("default")'),
+        REGISTER.replace(
+            "def pytest_configure",
+            "import pytest\n@pytest.hookimpl(trylast=True)\ndef pytest_configure",
+        ),
+        REGISTER
+        + """
+import pytest
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_extra(config):
+    pass
+""",
+        PROFILE
+        + """
+    def timedelta(**units):
+        from datetime import timedelta
+        return timedelta(**units)
+""",
+        PROFILE.replace("milliseconds=400", "milliseconds=int('400')"),
+        PROFILE.replace("params=(True, False)", "params=tuple([True, False])"),
+    ],
+    ids=[
+        "io",
+        "global",
+        "settings",
+        "worker-option",
+        "nested-call",
+        "other-setting",
+        "different-profile",
+        "hook-order",
+        "alias",
+        "shadow",
+        "computed-unit",
+        "fixture-call",
+    ],
+)
+def test_unsafe_configure_stays_local(tmp_path, conftest):
+    files = {
+        "conftest.py": conftest,
+        "test_once.py": "from probe import record\ndef test_once(request): record(request)",
+    }
+    result = run(tmp_path, "plugin", files, "--dist=loadfile", trace=True)
+    result.check(0, ["test_once.py::test_once"])
+    assert "falling back to regular pytest" in result.output
+    assert "implements pytest_configure" in result.output
+    assert "burst: gw" not in result.output and result.events[0].worker is None
+    if 'Path("effect")' in conftest:
+        assert (tmp_path / "effect").read_text() == "once"
+
+
+@pytest.mark.parametrize(
+    ("extra", "args", "reason"),
+    [
+        ({"tests/conftest.py": REGISTER}, (), "implements pytest_configure"),
+        (
+            {"tests/conftest.py": "def pytest_sessionstart(session): pass"},
+            (),
+            "implements pytest_sessionstart",
+        ),
+        ({}, ("-p", "no:hypothesispytest"), "implements pytest_configure"),
+    ],
+)
+def test_configure_profile_does_not_bypass_other_guards(tmp_path, extra, args, reason):
+    files = {
+        "conftest.py": REGISTER,
+        **extra,
+        "tests/test_once.py": "from probe import record\ndef test_once(request): record(request)",
+    }
+    result = run(tmp_path, "plugin", files, *args, trace=True)
+    result.check(0, ["tests/test_once.py::test_once"])
+    assert "falling back to regular pytest" in result.output and reason in result.output
+    assert "burst: gw" not in result.output and result.events[0].worker is None
+
 
 def statistics(path):
     return {
@@ -313,12 +527,21 @@ def test_worker_only_imports_are_rejected_before_loading(tmp_path, extra, reason
     assert result.events[0].worker is None and "burst: gw" not in result.output
 
 
-def test_profile_from_target_only_conftest_is_available_before_configuration(tmp_path):
+@pytest.mark.parametrize(
+    "conftest",
+    [
+        """
+        from hypothesis import settings
+        settings.register_profile("target", max_examples=3)
+    """,
+        REGISTER.replace("small", "target"),
+    ],
+)
+def test_profile_from_target_only_conftest_is_available_before_configuration(
+    tmp_path, conftest
+):
     files = {
-        "unit/conftest.py": """
-            from hypothesis import settings
-            settings.register_profile("target", max_examples=3)
-        """,
+        "unit/conftest.py": conftest,
         "unit/test_once.py": """
             from hypothesis import settings
             from probe import record
