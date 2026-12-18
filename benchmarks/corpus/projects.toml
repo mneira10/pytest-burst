@@ -83,6 +83,8 @@ revision = "0f97fb7f36a351e9bd755dc04046b2aacd15e4ff"
 evidence = "tox.toml#L26-L38"
 command = "pytest --cov=pipx --cov-report=term-missing:skip-covered --cov-report=xml:/tmp/coverage.xml -n auto --dist worksteal tests"
 group = "test"
+# The SBOM backend imports this build dependency in the offline phase.
+deps = ["python-sbom==0.6.0"]
 note = "Application installer. Expand tox XML path. Needs subprocess and timeout plugins."
 
 [pip]
@@ -159,7 +161,8 @@ revision = "5ffc7b3710838eaf016d2f9612a86a08626915e5"
 evidence = "tox.ini#L5-L17"
 command = "pytest -n 3 --dist loadgroup tests"
 workers = 3
-deps = ["sanic-routing", "httptools", "uvloop", "ujson", "aiofiles", "websockets", "multidict<7", "html5tagger", "tracerite", "typing-extensions", "sanic-testing", "pytest-cov", "pytest-sanic", "pytest-benchmark", "beautifulsoup4", "chardet==3.*", "ruff", "bandit", "mypy", "docutils", "uvicorn", "slotscheck<1", "types-ujson", "aioquic", "httpx"]
+# tests/test_websockets.py imports websockets.frames.OP_TEXT, absent in 17.4.
+deps = ["sanic-routing", "httptools", "uvloop", "ujson", "aiofiles", "websockets==16.1.1", "multidict<7", "html5tagger", "tracerite", "typing-extensions", "sanic-testing", "pytest-cov", "pytest-sanic", "pytest-benchmark", "beautifulsoup4", "chardet==3.*", "ruff", "bandit", "mypy", "docutils", "uvicorn", "slotscheck<1", "types-ujson", "aioquic", "httpx"]
 note = "Web server. Legacy setup.py test and HTTP/3 dependencies. Uses xdist_group."
 
 [xarray]
