@@ -73,7 +73,10 @@ serial fallback is a completed measurement.
   tree and venv read-only. It copies the working files (excluding Git
   metadata) to a fresh writable tree before each clock starts.
 * Bubblewrap clears the environment and uses a private home, temporary
-  directory, devices and process namespace. It exposes the system software
+  directory, devices and process namespace. Each sandbox starts with umask
+  `0022` so the host's file creation mask does not affect permission tests.
+  The runner records this setting in `campaign.json`. Host logs and results
+  retain your own umask. The sandbox exposes the system software
   tree, base interpreter, uv, explicit harness inputs and disposable work
   directory. No host home, credential agents, host pytest configuration or
   results directory is mounted. There is no unsandboxed retry. Use a

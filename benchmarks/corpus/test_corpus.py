@@ -72,6 +72,31 @@ def test_no_implicit_fetch_and_no_host_fallback(monkeypatch, tmp_path):
         assert ("--bind" in args) == (phase != "measure")
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="corpus runner requires 3.11+")
+def test_all_sandbox_phases_use_the_recorded_umask(monkeypatch, tmp_path):
+    wheel = tmp_path / "fixture.whl"
+    wheel.touch()
+    results = tmp_path / "results"
+    masks = []
+
+    def launch(args, **kwargs):
+        assert args[0] == "bwrap"
+        masks.append(kwargs["umask"])
+        return subprocess.CompletedProcess(args, 0, stdout=b"{}")
+
+    monkeypatch.setattr(subprocess, "run", launch)
+    monkeypatch.setattr(local.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["local.py", "run", str(results), "click", "--fetch", "--wheel", str(wheel)],
+    )
+    assert local.main() == 0
+    campaign = json.loads((results / "campaign.json").read_text())
+    assert campaign["sandbox_umask"] == "0022"
+    assert masks == [0o022] * 3
+
+
 def test_placement_modes():
     assert measure.placement(["-n", "auto"], measure.SWITCH + b" (hook)") == "loadfile"
     assert measure.placement(["--dist=loadscope"], b"") == "loadscope"

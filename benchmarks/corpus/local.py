@@ -20,6 +20,7 @@ import score
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "projects.toml"
 PROJECTS = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
+SANDBOX_UMASK = 0o022
 INPUTS = (
     "bench.py",
     "suites.py",
@@ -146,6 +147,8 @@ def execute(options, name, log):
                     stdout=subprocess.PIPE,
                     stderr=log,
                     env={"PATH": os.environ["PATH"]},
+                    # Keep private host logs independent of project file modes.
+                    umask=SANDBOX_UMASK,
                     timeout=limit,
                 )
             except subprocess.TimeoutExpired:
@@ -198,6 +201,7 @@ def main():
             "repeats": options.repeats,
             "timeout": options.timeout,
             "python": sys.version,
+            "sandbox_umask": f"{SANDBOX_UMASK:04o}",
         }
         settings = results / "campaign.json"
         if settings.exists() and json.loads(settings.read_text()) != campaign:
