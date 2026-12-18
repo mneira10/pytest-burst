@@ -9,8 +9,9 @@ tags or GitHub releases.
 
 1. Use a reviewed commit on `main` with passing CI. The root
    [Cargo manifest](../Cargo.toml) supplies the package version. Keep
-   `Cargo.lock` in sync. Check that the README, release notes, known limits
-   and benchmark evidence describe what will ship.
+   `Cargo.lock` in sync. Update the [release notes](release-notes.md) for
+   the chosen commit. Check that the README, known limits and benchmark
+   evidence describe what will ship.
 2. In **Actions → Release candidate → Run workflow**, select the branch and
    leave **Publish** unchecked. A dispatch on a tag must use exactly
    `v<version>`, even for a rehearsal.
@@ -84,6 +85,11 @@ or assume a rebuild will produce identical bytes.
 From a clean checkout with Bash, uv, Rust and Python 3.11+ available, use
 an empty output directory. This exercises the Linux build without GitHub
 or registry writes.
+
+For a source archive check without compiling Rust, stop after `--source-only`.
+To [smoke-test an existing wheel](../tests/packaging/README.md), run the
+wheel checks separately. A local `linux_x86_64` wheel can exercise migration
+but cannot stand in for a manylinux wheel built from the candidate sdist.
 
 ```bash
 set -eo pipefail
