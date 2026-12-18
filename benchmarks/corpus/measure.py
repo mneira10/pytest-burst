@@ -82,6 +82,16 @@ def invoke(project, row, timeout, expected=None, reference=None):
             PYTEST_BURST_HISTORY="0",
             BURST_BENCH_PLUGIN_DIR=str(plugins),
         )
+        if project.get("wheelhouse"):
+            # Nested build environments start empty. Give both installers
+            # the same read-only files for every engine, including collection.
+            env.update(
+                PIP_NO_INDEX="1",
+                PIP_FIND_LINKS="/work/wheelhouse",
+                UV_NO_INDEX="1",
+                UV_FIND_LINKS="/work/wheelhouse",
+                UV_OFFLINE="1",
+            )
         # Keep a stable absolute path for parametrized IDs, but start each
         # invocation with a fresh checkout including all project settings.
         cwd = state.parent / "suite"
