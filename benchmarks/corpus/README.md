@@ -89,6 +89,22 @@ serial fallback is a completed measurement.
   can be unavailable. Treat the resulting failures as evidence of a blocked
   comparison. Do not remove tests or disable plugins to improve the score.
 
+## Pausing between pytest launches
+
+Add `--cooldown SECONDS` to `run` for a fixed pause within each project.
+Use a nonnegative whole number of seconds (default `0`). For example,
+this adds ten 30-second pauses to a complete three-round run.
+
+```bash
+python "$runner" run "$out/rested" click --fetch --wheel target/corpus-wheel/*.whl --cooldown 30
+```
+
+The runner pauses before the serial reference and every timed invocation,
+including the first in each round. Pauses precede load sampling and count
+toward neither the measured time nor `--timeout`. There is no pause after
+the final invocation or a failure. The runner records the cooldown in
+`campaign.json`. Use a fresh directory to change it.
+
 ## Reading the report
 
 The serial controller uses `-p no:burst -n 0`, xdist uses `-p no:burst`, and
