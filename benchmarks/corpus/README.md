@@ -10,7 +10,7 @@ They form a convenience sample. Results describe these jobs on one machine.
 ## Start locally
 
 Use Linux with unprivileged user namespaces, Bubblewrap (`bwrap`), Git, uv,
-a system CA bundle and a trusted Python installation. The example uses
+tzdata, a system CA bundle and a trusted Python installation. The example uses
 uv-managed CPython 3.12.14, stable Rust and a fresh wheel directory. Some
 projects need a compiler, headers, fonts or other system tools under
 `/usr`. Check the manifest notes first. Run these commands in Bash from the
@@ -56,6 +56,31 @@ per pytest process tree. Allow more for slow suites. A failed invocation
 stops that project without retry, preserves partial evidence, and makes the
 run command exit nonzero after processing the remaining projects. A valid
 serial fallback is a completed measurement.
+
+### Launch conditions
+
+Noninteractive Bash can start background jobs with SIGINT and SIGQUIT
+ignored. Before launching Bubblewrap, `run` restores Python's interrupt
+handler for ignored SIGINT and the default action for ignored SIGQUIT.
+This keeps Ctrl+C cancellation and the timeout handler's initial SIGINT
+available to pytest. Custom handlers and the calling shell are unchanged.
+The tests check both foreground and background launches with disposable
+children. The namespace checks need usable Bubblewrap and uv.
+
+All phases use the public `/usr/share/zoneinfo/Asia/Tokyo` file via a
+sandbox-only `/etc/localtime` symlink. This gives local-time tests a
+non-UTC zone with a named abbreviation (JST). The host's `/etc/localtime`
+and `TZ` stay private. The runner records the zone, its SHA-256 digest
+and the signal policy in `campaign.json`. Use a fresh results directory
+if the zone data changes. Reporting existing results needs no tzdata.
+
+Before fetching fpdf2 the runner probes `java -version` in the offline
+namespace. Table extraction needs a JRE that works there. A host
+`/usr/bin/java` link through `/etc/alternatives` can be broken inside
+the sandbox. Use a benchmark image with a Java launcher and runtime
+under `/usr`. Check `java_available` in `fpdf2.json` and the adjacent
+log for diagnostics. A failed probe warns and keeps the full attempt.
+Remote resources can still fail offline.
 
 ## What the runner executes
 
