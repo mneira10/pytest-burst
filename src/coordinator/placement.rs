@@ -89,7 +89,11 @@ fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Writ
             WorkerEvent::CollectReport { ref data, .. } => {
                 // Pytest emits the same module skip or collection error on
                 // every worker. The pool has validated these report fields.
-                if reports.insert((data["nodeid"].clone(), data["outcome"].clone())) {
+                if reports.insert((
+                    data["nodeid"].clone(),
+                    data["outcome"].clone(),
+                    data["_burst_collector"].clone(),
+                )) {
                     forward(out, worker, event)?;
                 }
             }

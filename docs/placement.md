@@ -13,6 +13,9 @@ With pytest-xdist also installed, use `pytest -p no:xdist -n 2 --dist=loadgroup`
 to select Burst, or `-p no:burst` to select xdist. The `burst` command disables
 xdist itself. Both `burst` and `pytest -n auto` default to streaming worksteal.
 
+[Module doctests](doctest.md) switch worksteal to full collection with
+`loadfile`. Explicit placement modes keep their usual grouping.
+
 When you select several distinct node IDs in the same file, worksteal uses
 the full `loadfile` collection path. Every worker passes the original arguments
 to pytest in order, including parameter IDs containing spaces, brackets or

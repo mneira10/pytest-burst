@@ -580,7 +580,7 @@ def test_looponfail_must_be_inactive_and_have_only_known_hooks(tmp_path):
         (["--sw"], "--stepwise"),
         (["--ignore=//host/share"], "--ignore"),
         (["--ignore-glob=//host/share/*"], "--ignore-glob"),
-        (["--doctest-modules"], "--doctest-modules"),
+        (["--doctest-modules", "--doctest-glob=*.rst"], "--doctest-glob"),
         (["--pyargs"], "--pyargs"),
         (["-x"], "--maxfail"),
         (["--maxfail=2"], "--maxfail"),

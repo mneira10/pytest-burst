@@ -232,7 +232,8 @@ impl WorkerPool {
         task_id: u64,
         request: &ControllerRequest,
     ) -> Result<(), RuntimeError> {
-        self.reserve(index, Task::placement(task_id), None)?;
+        let doctest_modules = request.args.iter().any(|arg| arg == "--doctest-modules");
+        self.reserve(index, Task::placement(task_id, doctest_modules), None)?;
         self.send(
             index,
             WorkerCommand::CollectPlacement {
