@@ -40,6 +40,32 @@ Burst checks the installed pytest entry points for these plugins.
   a single startup `pytest_configure` hook that registers and loads a
   [supported literal profile](hypothesis.md#profiles-in-pytest_configure).
   Other Hypothesis versions and dynamic profile hooks run serially.
+- On Python 3.11+, the installed **platformdirs 4.15.1** plugin provides
+  `platformdirs_isolated` on workers. The fixture redirects lookups to the
+  test's `tmp_path` and restores them at teardown, even after a failure.
+  With autoload disabled, use `-p platformdirs`. Other plugin versions and
+  local modules that shadow the plugin trigger serial fallback.
+
+### Selection and placement
+
+Both options below switch `worksteal` to `loadfile`. Each worker collects
+the full selection before execution. Explicit placement modes keep their
+grouping.
+
+- [`--doctest-modules`](doctest.md) finds examples even in Python modules
+  outside `python_files`. Each worker imports the modules and collects
+  ordinary tests in matching files. Custom `--doctest-glob` patterns,
+  discovered `test*.txt` files and explicit text targets run serially.
+- [`--pyargs`](placement.md#python-packages-and-modules) accepts unambiguous
+  top-level Python modules and regular packages, including names from
+  `testpaths`. Dotted names, namespace packages and selections that mix
+  names and paths run serially. If workers resolve different targets or
+  load different startup conftests, Burst stops before execution.
+
+When all [placement units](placement.md#execution-and-limits) fit in two
+slots per worker, Burst pairs larger reservations with smaller active units
+if that reduces the largest item count assigned to any worker. Individual
+tests and fixtures can still take different amounts of time.
 
 ### Project configuration
 
@@ -59,21 +85,38 @@ Burst checks the installed pytest entry points for these plugins.
 The switch to `loadfile` still allows parallel execution. A message saying
 `falling back to regular pytest` means the run is serial. Common
 [fallbacks](../README.md#when-burst-falls-back) include unknown plugins,
-`-x`, `--dist=load` and `--dist=each`.
+`--dist=load` and `--dist=each`.
 
-### Failure reports
+### Failure limits and reports
 
-Workers preserve equality comparison details on pytest 8.4 and 9.0.
-Use `-vv` for full diffs. On pytest 9, Burst reports built-in subtest
-results separately from the parent call. A failed subtest fails the run
-even when the parent passes.
+An effective `-x` or positive `--maxfail` still runs serially so pytest can
+stop at the exact limit. A failed call and a teardown error in one test can
+exhaust `--maxfail=2`. Workers now preserve an explicit `--maxfail=0` that
+overrides a configured limit. This keeps generated parameter IDs consistent
+with serial pytest when collection hooks distinguish zero from an omitted limit.
+
+Workers preserve equality assertion details on pytest 8.4 and 9, including
+custom comparisons. Use `-vv` for full diffs. On pytest 9, Burst reports
+built-in subtest results separately from the parent call. A failed subtest
+fails the run even when the parent passes.
 
 ## Benchmark and release status
 
-The [20-project baseline](../benchmarks/studies/corpus_f925c41/README.md)
-predates these reporting and Hypothesis changes. Click was the only
-validated parallel comparison. Three projects fell back to serial pytest
-and 16 stopped before either parallel engine ran.
+The [first campaign](../benchmarks/studies/corpus_f925c41/README.md) at
+`f925c41` recorded one win, three serial fallbacks and 16 incomplete attempts.
+In the [second campaign](../benchmarks/studies/corpus_c3c51a4/README.md) at
+`c3c51a4`, **1 of 20 projects (5%)** ran in parallel with matching outcomes
+and a lower median wall time than xdist. The 90% goal requires 18 wins.
+Click was faster, attrs was slower, and SQLAlchemy and Datasette fell back
+to serial pytest. All 20 passed collection, but 16 attempts were incomplete.
+Nine serial references exited nonzero, four timed out and three attempts
+stopped during the first Burst run because of thermal throttling.
 
-The [release candidate](releasing.md) still needs to be built and
-verified before maintainers can approve publication to PyPI.
+The laptop also throttled during the Click and attrs comparisons. The
+second campaign predates the failure-limit, doctest, `--pyargs`, placement
+and platformdirs changes in PRs #37–41. Their effect on these projects
+remains unmeasured.
+
+**0.1.0 remains unpublished.** Maintainers still need to
+[rehearse the release](releasing.md), verify the source distribution and
+six native wheels, and review the tagged candidate before approving a PyPI upload.

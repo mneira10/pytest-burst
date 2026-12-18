@@ -53,6 +53,10 @@ def runner(monkeypatch, tmp_path):
         pytest.skip("corpus runner requires 3.11+")
     wheel = tmp_path / "fixture.whl"
     wheel.touch()
+    zone = tmp_path / "zone"
+    zone.write_bytes(b"TZif fixture")
+    monkeypatch.setattr(local, "ZONE_FILE", zone)
+    monkeypatch.setattr(local, "restore_ignored_signals", lambda: None)
     phases = []
 
     def launch(argv, **kwargs):
