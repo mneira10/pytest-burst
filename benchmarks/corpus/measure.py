@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "real_suite"))
 import run as suite
 
 ENGINES = ("serial", "xdist", "burst")
+LOG_TAIL_BYTES = 8000
 SWITCH = (
     b"pytest-burst: switching from --dist=worksteal to --dist=loadfile "
     b"for full collection"
@@ -102,7 +103,7 @@ def invoke(project, row, timeout, expected=None, reference=None):
             reason = output.split(suite.FALLBACK, 1)[1].split(b"\n", 1)[0]
             row["fallback"] = reason.decode(errors="replace").strip()[:500]
         if status:
-            sys.stderr.buffer.write(output[-8000:])
+            sys.stderr.buffer.write(output[-LOG_TAIL_BYTES:])
             raise ValueError(f"pytest exit status {status}")
 
         sessions = suite.read_sessions(trace, start, end)
@@ -175,7 +176,9 @@ def measure(project, repeats, timeout):
                 invoke(project, row, timeout, expected, reference)
                 if row["plugins"] != result["reference"]["plugins"]:
                     raise ValueError("plugins differ from serial")
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if exc.output:
+            sys.stderr.buffer.write(exc.output[-LOG_TAIL_BYTES:])
         result["error"] = f"{stage} timed out"
     except (OSError, ValueError) as exc:
         result["error"] = f"{stage}: {exc}"
