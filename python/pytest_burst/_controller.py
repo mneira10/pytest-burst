@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from . import _hypothesis, _randomly
+from . import _async, _hypothesis, _randomly
 from ._plugins import WORKER_PLUGINS
 
 
@@ -77,6 +77,7 @@ def _worker_args(config: pytest.Config) -> list[str]:
         args.extend(_randomly.worker_args(config))
     if config.pluginmanager.hasplugin("hypothesispytest"):
         args.extend(_hypothesis.worker_args(config))
+    args.extend(_async.worker_args(config))
     if config.getoption("doctestmodules", default=False):
         args.extend(("--doctest-modules", f"--doctest-report={opt.doctestreport}"))
         if opt.doctest_ignore_import_errors:
@@ -354,6 +355,9 @@ def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | Non
     env.pop("_PYTEST_BURST_HYPOTHESIS", None)
     if config.pluginmanager.hasplugin("hypothesispytest"):
         env["_PYTEST_BURST_HYPOTHESIS"] = "1"
+    env.pop("_PYTEST_BURST_ASYNC", None)
+    if any(config.pluginmanager.hasplugin(name) for name in _async.HOOKS):
+        env["_PYTEST_BURST_ASYNC"] = _async.settings(config)
     _history_env(config, env)
     request = _request(config, workers, uid)
     coverage = nullcontext()
