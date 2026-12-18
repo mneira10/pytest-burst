@@ -587,7 +587,11 @@ def fallback_reason(config: pytest.Config) -> str | None:
     if not (8, 4) <= pytest.version_tuple[:2] < (10, 0):
         return f"unsupported pytest version {pytest.__version__}"
     for option in _FULL_RUN_OPTIONS:
-        if config.getoption(option, default=None):
+        if value := config.getoption(option, default=None):
+            if option == "--maxfail":
+                return (
+                    f"--maxfail={value} requires stopping before the next test starts"
+                )
             return f"{option} requires regular pytest"
     # Unset in pytest 9.1 is "", in 9.2 it is None. Zero is a real limit.
     if hasattr(config.option, "max_warnings") and (

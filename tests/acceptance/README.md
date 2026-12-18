@@ -36,9 +36,15 @@ and serial fallback.
 The grouped selector comparisons in `test_selectors.py` check parameter IDs,
 duplicate and overlapping targets, selection filters, missing nodes, fixture
 lifetimes, JUnit XML and exit codes. Two test bodies in different files must
-signal each other from distinct workers. The failure-limit comparisons in
-`test_behavior.py` allow xdist to finish in-flight tests and require Burst's
-serial fallback to match pytest's exact stopping point.
+signal each other from distinct workers.
+
+The failure-limit comparisons in `test_behavior.py` allow xdist to finish
+in-flight tests and require Burst's serial fallback to match pytest's exact
+stopping point. One failed call and its teardown error can exhaust
+`--maxfail=2` in a single test. When `--maxfail=0` overrides a configured
+`-x`, two workers must generate the same parameter IDs as serial pytest.
+The tests also check an omitted limit because some pytest versions expose
+it as `None` to collection hooks.
 
 The SIGINT tests skip outside POSIX. To exercise just the real pytest controls
 during development, without installing Burst, run
