@@ -68,6 +68,11 @@ def _worker_args(config: pytest.Config) -> list[str]:
         if override.partition("=")[0].strip() != "addopts":
             args.extend(("-o", override))
 
+    # Some pytest versions expose an omitted limit as None. Parametrization
+    # hooks can distinguish that from an effective --maxfail=0.
+    if opt.maxfail == 0:
+        args.append("--maxfail=0")
+
     if config.pluginmanager.hasplugin("randomly"):
         args.extend(_randomly.worker_args(config))
     if config.pluginmanager.hasplugin("hypothesispytest"):

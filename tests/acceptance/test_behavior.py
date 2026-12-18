@@ -1,5 +1,7 @@
 """Compare public pytest behavior against the same small projects and oracles."""
 
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from .project import BURST, SERIAL, XDIST, run
@@ -181,6 +183,7 @@ def test_package_parent_and_conftest_teardown(tmp_path, runner):
 @pytest.mark.parametrize("runner", [SERIAL, *BURST])
 def test_fail_fast_runs_finalizer(tmp_path, runner):
     files = {
+        "pytest.ini": "[pytest]\naddopts = --maxfail=250\n",
         "test_stop.py": """
             import pytest
             from probe import record
@@ -204,9 +207,82 @@ def test_fail_fast_runs_finalizer(tmp_path, runner):
     assert "stop here" in result.output
     if runner in BURST:
         assert "falling back to regular pytest" in result.output
-        assert "--maxfail" in result.output
+        assert "--maxfail=1" in result.output
         assert "burst: gw" not in result.output
         assert all(e.worker is None for e in result.events)
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_failure_limit_counts_call_and_teardown_separately(tmp_path, runner):
+    files = {
+        "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "--maxfail=2"\n',
+        "test_stop.py": """
+            import pytest
+            from probe import record
+
+            @pytest.fixture
+            def resource(request):
+                record(request, "setup")
+                yield
+                record(request, "teardown")
+                pytest.fail("cleanup failed")
+
+            @pytest.mark.parametrize("case", [0, 1])
+            def test_fail(request, resource, case):
+                record(request)
+                pytest.fail("call failed")
+        """,
+    }
+    result = run(tmp_path, runner, files, "--junitxml=report.xml", trace=True)
+    result.check(1, ["test_stop.py::test_fail[0]"])
+    assert [e.phase for e in result.events] == ["setup", "call", "teardown"]
+    assert all(e.worker is None for e in result.events)
+    assert "stopping after 2 failures" in result.output
+    if runner in BURST:
+        assert "--maxfail=2" in result.output
+        assert "burst: gw" not in result.output
+    suite = ET.parse(tmp_path / "report.xml").find("testsuite")
+    assert suite.get("failures") == suite.get("errors") == "1"
+    assert "call failed" in suite.find(".//failure").text
+    assert "cleanup failed" in suite.find(".//error").text
+
+
+@pytest.mark.parametrize("runner", [XDIST, *BURST])
+@pytest.mark.parametrize(
+    ("addopts", "args"),
+    [("", ()), ("-x", ("--maxfail=0",))],
+    ids=["omitted", "override-x"],
+)
+def test_failure_limit_preserves_generated_ids(tmp_path, runner, addopts, args):
+    source = """
+        import os
+        from pathlib import Path
+        from probe import record, wait_for
+
+        def pytest_generate_tests(metafunc):
+            metafunc.parametrize("limit", [metafunc.config.getoption("maxfail")])
+
+        def test_limit(request, limit):
+            record(request)
+            worker = os.environ.get("PYTEST_XDIST_WORKER")
+            if worker:
+                Path(worker).touch()
+                wait_for(lambda: Path("gw0").exists() and Path("gw1").exists(),
+                         "both workers must start")
+    """
+    files = {
+        "pytest.ini": f"[pytest]\naddopts = {addopts}\n",
+        "test_a.py": source,
+        "test_b.py": source,
+    }
+
+    # The default for an omitted limit differs across pytest versions.
+    serial = run(tmp_path / "serial", "serial", files, *args)
+    assert serial.status == 0 and len(serial.events) == 2, serial.output
+    result = run(tmp_path / runner, runner, files, *args)
+    result.check(0, [event.nodeid for event in serial.events])
+    result.check_workers()
+    assert "falling back" not in result.output
 
 
 @pytest.mark.parametrize("runner", [SERIAL, XDIST, *BURST])
