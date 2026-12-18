@@ -26,6 +26,7 @@ def project(tmp_path):
     (package / "__init__.py").touch()
     for name in (
         "plugin.py",
+        "_async.py",
         "_controller.py",
         "_plugins.py",
         "_randomly.py",

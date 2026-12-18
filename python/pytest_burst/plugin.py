@@ -75,6 +75,10 @@ def pytest_configure(config: pytest.Config) -> None:
         from ._hypothesis import start_worker
 
         start_worker(config)
+    if _worker() and (expected := os.environ.pop("_PYTEST_BURST_ASYNC", None)):
+        from . import _async
+
+        _async.start_worker(config, expected)
     if not _xdist(config):
         config.addinivalue_line(
             "markers",

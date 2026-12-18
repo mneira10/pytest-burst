@@ -10,11 +10,13 @@ from types import ModuleType
 
 import pytest
 
-from . import _hypothesis, _randomly
+from . import _async, _hypothesis, _randomly
 
 # Entry point -> distribution, implementation, exact effective hooks (possibly
 # version-dependent). An empty hook set alone isn't enough.
 WORKER_PLUGINS = {
+    "anyio": ("anyio", "anyio.pytest_plugin", _async.anyio_hooks),
+    "asyncio": ("pytest-asyncio", "pytest_asyncio.plugin", _async.asyncio_hooks),
     "hypothesispytest": (
         "hypothesis",
         "_hypothesis_pytestplugin",
@@ -131,6 +133,8 @@ def identity_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str
         != Path(dist.locate_file(f"{package}/__init__.py")).absolute()
     ):
         return f"local module shadows worker plugin {name}"
+    if name in _async.HOOKS:
+        return _async.implementation_reason(config, name, plugin, dist)
     if name == "socket":
         # A new policy option could be lost when rebuilding the worker
         # command even if the plugin still implements the same four hooks.
@@ -143,6 +147,8 @@ def identity_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str
 def plugin_reason(config: pytest.Config, name: str, plugin: ModuleType) -> str | None:
     if reason := identity_reason(config, name, plugin):
         return reason
+    if name in _async.HOOKS:
+        return worker_loading_reason(config, name) or _async.unsupported(config, name)
     if name == "hypothesispytest":
         return worker_loading_reason(config, name) or _hypothesis.unsupported(config)
     if name == "platformdirs":

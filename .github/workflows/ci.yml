@@ -61,6 +61,14 @@ jobs:
           uv pip install "pytest-xdist>=3.6,<4"
           uv run --no-project python -m pytest tests/plugin tests/acceptance tests/packaging
 
+      - name: Check installed pytest-asyncio and AnyIO on Python 3.12
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          uv venv --python 3.12 target/async
+          uv pip install --python target/async dist/*.whl "pytest==${{ matrix.versions.pytest }}" \
+            "pytest-xdist>=3.6,<4" pytest-asyncio==1.5.0 anyio==4.16.0
+          uv run --no-project --python target/async python -m pytest tests/acceptance/test_async_plugins.py
+
       # Hypothesis 6.177.0 requires Python >=3.11. Exercise both pytest lines
       # on Python 3.12 in a separate environment with the built wheel.
       - name: Check installed Hypothesis and optional failure patches on Python 3.12
