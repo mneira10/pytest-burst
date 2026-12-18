@@ -217,3 +217,42 @@ def test_invalid_trace(tmp_path, invalid):
     )
     with pytest.raises(ValueError):
         read_sessions(tmp_path, 10, 90)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "execute\ta\ndeferred_setup\tpassed\ta\n",
+        "execute\ta\nsetup\tpassed\ta\n",
+        "execute\ta\ndeferred_setup\tskipped\ta\n",
+        "execute\ta\ndeferred_setup\tpassed\tb\n",
+        "deferred_setup\tpassed\ta\n",
+        "execute\ta\nexecute\ta\ndeferred_setup\tpassed\ta\n",
+        (
+            "execute\ta\ndeferred_setup\tpassed\ta\ncall\trerun\ta\n"
+            "execute\ta\nsetup\tpassed\ta\n"
+        ),
+    ],
+)
+def test_only_one_call_with_verified_deferred_setup(tmp_path, prefix):
+    (tmp_path / "trace").write_text(
+        "session\tmain\t0\nfirst\t50\ta\n"
+        f"{prefix}call\tpassed\ta\nteardown\tpassed\ta\n"
+        'finish\t[1, false, ["a"]]\n'
+    )
+
+    def check_trace():
+        return validate(
+            read_sessions(tmp_path, 10, 90),
+            "serial",
+            2,
+            Counter(["a"]),
+            {"a": PASSED},
+            False,
+        )
+
+    if prefix == "execute\ta\ndeferred_setup\tpassed\ta\n":
+        assert check_trace() == ({"a": PASSED}, 50, 1, 1)
+    else:
+        with pytest.raises(ValueError):
+            check_trace()

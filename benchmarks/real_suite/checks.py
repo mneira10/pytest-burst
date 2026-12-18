@@ -40,6 +40,12 @@ def read_sessions(directory, start, end):
                     continue
                 if phase == "execute":
                     outcome, node = "", rest
+                elif phase == "deferred_setup":
+                    outcome, node = rest.split("\t")
+                    if outcome != "passed" or events.get(node) != [("execute", "")]:
+                        raise ValueError("invalid deferred setup")
+                    events[node].insert(0, ("setup", outcome))
+                    continue
                 elif phase in ("setup", "subtest", "call", "teardown"):
                     outcome, node = rest.split("\t")
                 else:
@@ -47,7 +53,7 @@ def read_sessions(directory, start, end):
                 if (
                     first is not None
                     and not events
-                    and (node != first_node or phase != "setup")
+                    and (node != first_node or phase not in ("setup", "execute"))
                 ):
                     raise ValueError("first setup disagrees with reports")
                 events[node].append((phase, outcome))
