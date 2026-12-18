@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from . import _randomly
+from . import _hypothesis, _randomly
 from ._plugins import WORKER_PLUGINS
 
 
@@ -70,6 +70,8 @@ def _worker_args(config: pytest.Config) -> list[str]:
 
     if config.pluginmanager.hasplugin("randomly"):
         args.extend(_randomly.worker_args(config))
+    if config.pluginmanager.hasplugin("hypothesispytest"):
+        args.extend(_hypothesis.worker_args(config))
 
     for name in ("no:xdist", "no:xdist.looponfail"):
         args.extend(("-p", name))
@@ -181,6 +183,8 @@ def _replay(
             hook.pytest_runtest_logstart(nodeid=report.nodeid, location=report.location)
         hook.pytest_runtest_logreport(report=report)
         if report.when == "teardown":
+            if session.config.pluginmanager.hasplugin("hypothesispytest"):
+                _hypothesis.replay(session.config, report)
             hook.pytest_runtest_logfinish(
                 nodeid=report.nodeid, location=report.location
             )
@@ -278,6 +282,9 @@ def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | Non
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
     env.pop("_PYTEST_BURST_COVERAGE", None)
+    env.pop("_PYTEST_BURST_HYPOTHESIS", None)
+    if config.pluginmanager.hasplugin("hypothesispytest"):
+        env["_PYTEST_BURST_HYPOTHESIS"] = "1"
     _history_env(config, env)
     request = _request(config, workers, uid)
     coverage = nullcontext()
