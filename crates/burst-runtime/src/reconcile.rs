@@ -215,7 +215,7 @@ impl Selection {
         if self.index != 0 || self.expected != "setup" {
             return Err("collection report after item execution started".into());
         }
-        let (nodeid, outcome) = report_fields(data, "CollectReport")?;
+        let (nodeid, outcome, _) = report_fields(data, "CollectReport")?;
         if data.get("when").is_some_and(|when| when != "collect") {
             return Err("invalid collection report phase".into());
         }
@@ -227,7 +227,7 @@ impl Selection {
     }
 
     fn report(&mut self, data: &Value, item_index: Option<usize>) -> Result<(), String> {
-        let (nodeid, outcome) = report_fields(data, "TestReport")?;
+        let (nodeid, outcome, subtest) = report_fields(data, "TestReport")?;
         let expected = self
             .nodeids
             .get(self.index)
@@ -256,6 +256,11 @@ impl Selection {
             ));
         }
         self.test_failed |= outcome == "failed";
+        // Subtests are emitted inside the call. Even a failed subtest can
+        // have a passing parent, whose own call report is still required.
+        if subtest {
+            return Ok(());
+        }
         self.expected = match when {
             "setup" if outcome == "passed" => "call",
             "setup" | "call" => "teardown",
@@ -294,8 +299,32 @@ impl Selection {
     }
 }
 
-fn report_fields<'a>(data: &'a Value, kind: &str) -> Result<(&'a str, &'a str), String> {
-    if data.get("_report_type").is_some_and(|value| value != kind) {
+fn report_fields<'a>(data: &'a Value, kind: &str) -> Result<(&'a str, &'a str, bool), String> {
+    // Pytest's subtests serializer uses a different tag and spelling from
+    // the generic serializer. With -p no:subtests unittest emits both tags.
+    let subtest = kind == "TestReport" && data["_report_type"] == "SubTestReport";
+    if subtest {
+        let context = data["_subtest.context"]
+            .as_object()
+            .ok_or("missing subtest context")?;
+        if data["when"] != "call"
+            || data
+                .get("$report_type")
+                .is_some_and(|v| v != "SubtestReport")
+            || context.len() != 2
+            || !matches!(context.get("msg"), Some(Value::Null | Value::String(_)))
+            || !context.get("kwargs").is_some_and(Value::is_object)
+            || data
+                .get("wasxfail")
+                .is_some_and(|v| !v.is_string() || data["outcome"] == "failed")
+        {
+            return Err("invalid subtest report".into());
+        }
+    } else if data.get("_subtest.context").is_some()
+        || ["_report_type", "$report_type"]
+            .iter()
+            .any(|key| data.get(key).is_some_and(|value| value != kind))
+    {
         return Err(format!("expected {kind} data"));
     }
     let nodeid = data
@@ -309,7 +338,7 @@ fn report_fields<'a>(data: &'a Value, kind: &str) -> Result<(&'a str, &'a str), 
     if !matches!(outcome, "passed" | "failed" | "skipped") {
         return Err(format!("invalid report outcome {outcome:?}"));
     }
-    Ok((nodeid, outcome))
+    Ok((nodeid, outcome, subtest))
 }
 
 #[cfg(test)]
@@ -340,6 +369,112 @@ mod tests {
             task_id: 7,
             completed,
         }
+    }
+
+    fn subtest() -> Value {
+        json!({
+            "_report_type": "SubTestReport", "nodeid": "a", "when": "call",
+            "outcome": "passed", "_subtest.context": {"msg": null, "kwargs": {"i": 0}},
+        })
+    }
+
+    #[test]
+    fn subtests_require_the_current_occurrence_and_one_parent_call() {
+        let mut selection = Selection::new(&["a".into(), "a".into()]).unwrap();
+        let phase = |when: &str| json!({"$report_type": "TestReport", "nodeid": "a", "when": when, "outcome": "passed"});
+        let sub = subtest();
+        assert!(selection.report(&sub, Some(0)).is_err());
+        for i in 0..2 {
+            selection.report(&phase("setup"), Some(i)).unwrap();
+            assert!(selection.report(&sub, None).is_err());
+            assert!(selection.report(&sub, Some(1 - i)).is_err());
+            selection.report(&sub, Some(i)).unwrap();
+            selection.report(&sub, Some(i)).unwrap();
+            assert!(selection.report(&phase("teardown"), Some(i)).is_err());
+            assert!(selection.finish(0).is_err());
+            let mut extra = sub.clone();
+            extra["_subtest.context"] = json!({"msg": "case", "kwargs": {"i": "1"}});
+            if i == 0 {
+                extra["outcome"] = json!("skipped");
+                extra["wasxfail"] = json!("known issue");
+            } else {
+                extra["outcome"] = json!("failed");
+            }
+            selection.report(&extra, Some(i)).unwrap();
+            selection.report(&phase("call"), Some(i)).unwrap();
+            assert!(selection.report(&phase("call"), Some(i)).is_err());
+            assert!(selection.report(&sub, Some(i)).is_err());
+            selection.report(&phase("teardown"), Some(i)).unwrap();
+        }
+        assert!(selection.report(&sub, Some(1)).is_err());
+        assert!(selection.finish(0).is_err());
+        selection.finish(1).unwrap();
+    }
+
+    #[test]
+    fn rejects_unexpected_or_malformed_subtests() {
+        let mut task = selected();
+        let event = |data| WorkerEvent::Report {
+            task_id: 7,
+            item_index: Some(0),
+            data,
+        };
+        assert!(task
+            .accept(&WorkerEvent::CollectReport {
+                task_id: 7,
+                data: subtest()
+            })
+            .is_err());
+        let mut setup = subtest();
+        setup["when"] = json!("setup");
+        assert!(task.accept(&event(setup)).is_err());
+        for outcome in ["failed", "skipped"] {
+            let mut stopped = selected();
+            stopped.accept(&report("a", "setup", outcome)).unwrap();
+            assert!(stopped.accept(&event(subtest())).is_err());
+        }
+        task.accept(&report("a", "setup", "passed")).unwrap();
+        assert!(task
+            .accept(&WorkerEvent::Report {
+                task_id: 6,
+                item_index: Some(0),
+                data: subtest(),
+            })
+            .is_err());
+        for (key, value) in [
+            ("nodeid", json!("b")),
+            ("when", json!("teardown")),
+            ("outcome", json!("unknown")),
+            ("_report_type", json!("TestReport")),
+            ("_report_type", json!("SubtestReport")),
+            ("$report_type", json!("TestReport")),
+            ("$report_type", json!("Other")),
+            ("_subtest.context", Value::Null),
+            ("_subtest.context", json!({"kwargs": {}})),
+            ("_subtest.context", json!({"msg": null})),
+            ("_subtest.context", json!({"msg": 0, "kwargs": {}})),
+            ("_subtest.context", json!({"msg": null, "kwargs": []})),
+            (
+                "_subtest.context",
+                json!({"msg": null, "kwargs": {}, "extra": true}),
+            ),
+            ("wasxfail", json!(false)),
+        ] {
+            let mut bad = subtest();
+            bad[key] = value;
+            assert!(task.accept(&event(bad.clone())).is_err(), "{bad}");
+        }
+        for key in ["_report_type", "_subtest.context"] {
+            let mut bad = subtest();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(task.accept(&event(bad)).is_err());
+        }
+        let mut hidden = subtest();
+        hidden["outcome"] = json!("failed");
+        hidden["wasxfail"] = json!("hidden failure");
+        assert!(task.accept(&event(hidden)).is_err());
+        task.accept(&event(subtest())).unwrap();
+        assert!(task.accept(&checkpoint(1)).is_err());
     }
 
     #[test]

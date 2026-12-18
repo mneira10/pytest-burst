@@ -102,6 +102,14 @@ with call omitted for skipped or failed setup. A skip or xfail during call
 still needs teardown. Replayed phases, stale task IDs, incomplete sequences
 and inconsistent task results are fatal.
 
+Pytest 9 can emit zero or more built-in subtest reports between a passing
+setup and the parent call report. Each carries `_report_type: "SubTestReport"`,
+`_subtest.context` and the enclosing item's node ID and index. They have
+`when: "call"` and contribute failures to the task result even if the parent
+passes. Only the parent call advances the phase, and only teardown completes
+an item. The worker may include `_burst_subtest_order` for parameter order and
+`_burst_subtest_repr` for values formatted on a pytest 9.0 worker.
+
 `done.exitstatus` is local to the assignment. Codes are 0 for success, 1 for
 test failures or continued collection errors, 2 for interrupted collection,
 4 for a usage error and 5 for no selected items. A collection error that
