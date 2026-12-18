@@ -75,6 +75,15 @@ def _project_hooks(config: pytest.Config, hook: HookCaller) -> list[HookImpl]:
     ]
 
 
+def _project_ignores(config: pytest.Config) -> set[Path]:
+    # Even an empty list can override an ancestor's exclusions.
+    return {
+        Path(vars(module)["__file__"])
+        for module in config.pluginmanager._conftest_plugins
+        if "collect_ignore" in vars(module)
+    }
+
+
 def _plugin_reason(config: pytest.Config) -> str | None:
     manager = config.pluginmanager
     active_cov = None
@@ -91,9 +100,13 @@ def _plugin_reason(config: pytest.Config) -> str | None:
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             if "__getattr__" in vars(plugin):
                 return f"{name} defines dynamic conftest attributes"
-            for setting in ("collect_ignore", "collect_ignore_glob"):
-                if setting in vars(plugin):
-                    return f"{name} sets {setting}"
+            if "collect_ignore_glob" in vars(plugin):
+                return f"{name} sets collect_ignore_glob"
+            if "collect_ignore" in vars(plugin):
+                from ._collect_ignore import supports_collect_ignore
+
+                if not supports_collect_ignore(name, plugin):
+                    return f"{name} sets unsupported collect_ignore"
             # Ask pluggy for effective hook names, including specname aliases.
             for hook in manager.get_hookcallers(plugin) or ():
                 if hook.name == "pytest_configure" and hypothesis:
@@ -231,6 +244,8 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
     hypothesis = manager.hasplugin("hypothesispytest")
     if hypothesis:
         required.update(Path(p.__file__) for p in manager._conftest_plugins)
+    ignores = _project_ignores(config)
+    required.update(ignores)
     for anchor in anchors or [cwd]:
         if anchor in paths and not required:
             continue
@@ -252,6 +267,8 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
                 and path.is_file()
             ):
                 return f"unloaded worker conftest {path}"
+    if missing := required & ignores:
+        return f"worker startup may omit collect_ignore in {min(missing)}"
     if required:
         if hypothesis:
             return (
@@ -340,8 +357,9 @@ def _directory_reason(
     check_imports = config.option.importmode != "importlib"
     python_files = config.getini("python_files")
     patterns = config.getini("norecursedirs")
-    # _plugin_reason ruled out conftest ignores. Normalize command-line paths
-    # once per walk. Globs can match across directory separators.
+    # Project exclusions depend on the nearest applicable conftest. Let
+    # pytest check discovered directories before scanning their contents.
+    project_ignores = bool(_project_ignores(config))
     ignored = {os.path.normcase(os.path.abspath(p)) for p in config.option.ignore or ()}
     globs = [os.path.abspath(p) for p in config.option.ignore_glob or ()]
     basename_only = all(
@@ -406,6 +424,7 @@ def _directory_reason(
                 # every potential exclusion or hazard, never invoke hooks.
                 needs_check = (
                     not is_dir
+                    or project_ignores
                     or link
                     or ambiguous
                     or not basename_only
@@ -552,6 +571,10 @@ def full_collection_reason(config: pytest.Config) -> str | None:
     """Explain why an approved worksteal run needs full worker collection."""
     if hooks := _project_hooks(config, config.hook.pytest_collection_modifyitems):
         return f"{hooks[0].plugin_name} implements pytest_collection_modifyitems"
+    # Streaming turns discovered children into explicit file arguments,
+    # which would bypass pytest's own scoped ignore checks.
+    if ignores := _project_ignores(config):
+        return f"{min(ignores)} sets collect_ignore"
     if config.pluginmanager.hasplugin("randomly") and config.option.randomly_reorganize:
         return "pytest-randomly reorders the full selection"
     if config.pluginmanager.hasplugin("hypothesispytest"):
