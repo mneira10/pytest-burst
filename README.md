@@ -7,7 +7,8 @@ Python files as it discovers them. While one worker imports a slow module,
 another can run a whole file and steal the next one from a busy worker's queue.
 
 **Available from source.** One wheel includes the pytest plugin and the
-native `burst` command. A tagged v1 release is still pending.
+native `burst` command. [Version 0.1.0](docs/release-notes.md) has yet to
+be published to PyPI.
 
 ## Install from source
 
@@ -79,7 +80,8 @@ over three fresh runs with two workers and `-n auto --dist=worksteal`.
 Both Burst commands had lower medians than xdist in all six cases. In one
 100-file macOS round, the Burst plugin took 5.20 s versus 4.81 s for xdist.
 Three rounds on hosted runners give limited evidence for other suites.
-See the [raw timings and reproduction steps](benchmarks/studies/collection_767eed9/README.md).
+See the [raw timings and reproduction steps](benchmarks/studies/collection_767eed9/README.md)
+and the separate [results for 20 real projects](#real-project-results).
 
 ### Scheduling and selection
 
@@ -98,6 +100,12 @@ agree before assigning whole units.
 - `--dist=loadfile` keeps each file together.
 - `--dist=loadscope` groups methods by class and free functions by module.
 - `--dist=loadgroup` keeps matching `xdist_group` marks together across files.
+
+Worksteal switches to `loadfile` for [`--doctest-modules`](docs/doctest.md)
+and for [`--pyargs`](docs/placement.md#python-packages-and-modules) with
+unambiguous top-level Python modules or regular packages. Explicit placement
+modes keep their grouping. Text doctests, custom doctest globs, dotted names
+and namespace packages still use serial pytest.
 
 Pytest resolves parameters and applies `-k`, `-m` and `--deselect`. Burst
 supports common `python_files`, `norecursedirs`, `--ignore` and `--ignore-glob`
@@ -190,23 +198,39 @@ measures how quickly every worker reaches its first test and compares local
 edits against a saved build. The [engine comparison](benchmarks/README.md#comparing-engines-and-suite-growth)
 measures time to first setup and total runtime. Burst comparisons require cold runs.
 
+### Real project results
+
+We attempted all [20 pinned pytest-xdist projects](benchmarks/corpus/README.md)
+in two local campaigns. The [first campaign](benchmarks/studies/corpus_f925c41/README.md)
+at `f925c41` recorded one win, three serial fallbacks and 16 incomplete attempts.
+
+In the [second campaign](benchmarks/studies/corpus_c3c51a4/README.md) at
+`c3c51a4`, all 20 projects passed collection. **Burst beat xdist with matching
+results on 1 of 20 projects (5%).** Click was faster and attrs was slower.
+SQLAlchemy and Datasette ran serially. Of the 16 incomplete attempts, nine
+serial references exited nonzero, four timed out and three runs stopped
+because of thermal throttling. The laptop also throttled during both parallel
+comparisons. Three rounds on this host cannot establish a repeatable speedup.
+
+The second campaign predates the changes to failure limits, module doctests,
+`--pyargs`, placement and platformdirs in [the unreleased notes](docs/release-notes.md).
+
 ### Next priorities
 
-Our goal is for at least **90% of projects in a representative local benchmark**
-to run in parallel with their existing pytest commands and plugins, match
-serial pytest's selected tests and outcomes, and finish faster than pytest-xdist.
-Count serial fallbacks and incompatible projects in the total.
+The **90% goal requires 18 wins out of 20**. Each win requires parallel
+execution with the project's existing pytest command and plugins, the same
+selection and outcomes as serial pytest, and a lower median wall time than
+xdist. Fallbacks, incompatible projects and incomplete attempts stay in the total.
 
-- [ ] **Real projects.** Run the [20 pinned pytest-xdist projects](benchmarks/corpus/README.md)
-  locally with serial pytest, xdist and Burst. Record worker activity,
-  fallbacks, time to first call and wall time. The goal requires 18 wins.
+- [ ] **Real projects.** Resolve the serial reference failures and timeouts.
+  Repeat all 20 projects on a host that can sustain the load. Record worker
+  activity, fallbacks, time to first call and wall time for the new build.
 - [ ] **Compatibility.** Use the recorded fallbacks to prioritize additional
   plugin options and project hooks. Check selection, fixture behavior and
   reporting against serial pytest.
-- [ ] **Failure reports.** Preserve pytest 8.4's comparison details when an
-  equality assertion fails on a worker.
-- [ ] **Distribution.** Verify the [release candidate](docs/releasing.md)
-  and publish tagged wheels to PyPI.
+- [ ] **Distribution.** [Rehearse the release](docs/releasing.md) and verify
+  the source archive and six platform wheels. Publish to PyPI only after
+  approval of the tagged candidate.
 
 ### Local execution and compatibility
 
@@ -218,23 +242,36 @@ Count serial fallbacks and incompatible projects in the total.
 - [x] Test plugin selection and reject ambiguous parallel requests.
 - [x] Support the documented configurations of [pytest-cov](docs/coverage.md),
   [pytest-randomly](docs/randomly.md), [pytest-socket](docs/pytest-socket.md)
-  and [project collection hooks](docs/placement.md).
+  and [Hypothesis](docs/hypothesis.md).
+- [x] Test [platformdirs 4.15.1](tests/acceptance/test_platformdirs.py)
+  fixture isolation and restoration on workers.
+- [x] Test [project collection hooks](docs/placement.md#project-collection-hooks),
+  [`collect_ignore`](docs/placement.md#project-file-exclusions),
+  [module doctests](docs/doctest.md) and
+  [top-level `--pyargs` targets](docs/placement.md#python-packages-and-modules).
 - [x] Give workers separate temporary directories for supported `--basetemp` paths.
 - [x] Check worker IDs, run IDs and the corresponding xdist environment variables.
 - [x] Test selectors, config files, nested `conftest.py`, generated parameters
   and full collection for cross-file deselection.
 - [x] Check fixture lifetimes, output, tracebacks, JUnit XML and exit codes
   across successes, failures, skips, xfails, collection errors and empty runs.
-- [x] Test serial `-x`, POSIX Ctrl-C and survivor teardown after worker crashes.
+- [x] Preserve [equality assertion details](tests/acceptance/test_behavior.py)
+  on pytest 8.4 workers, including full diffs with `-vv`.
+- [x] Preserve `--maxfail=0` during worker collection and check serial stopping
+  for `-x` and positive limits, including teardown errors.
+- [x] Test POSIX Ctrl-C and survivor teardown after worker crashes.
 - [x] Build a [wheel](tests/packaging/README.md) and smoke-test both commands.
 - [x] Test [switching from pytest-xdist to a prebuilt wheel](docs/migration.md)
   in a clean environment without a Rust toolchain.
 - [x] Run Rust and installed-wheel tests in [CI](.github/workflows/ci.yml) on
   Linux, macOS and Windows with Python 3.10/pytest 8.4 and Python 3.14/pytest 9.
 
-### Scheduling and release
+### Scheduling and measurement
 
 - [x] Enforce `loadfile`, `loadscope` and `loadgroup` placement during steals.
+- [x] Balance [placement reservations](docs/placement.md#execution-and-limits)
+  by item count when all units fit in two slots per worker and a different
+  pairing lowers the largest assigned count.
 - [x] Test opt-in splitting with real workers, including acknowledgements,
   node IDs, fixture lifetimes and crashes in transit.
 - [x] Record [cold benchmarks](benchmarks/studies/cold_2610f88/README.md)
