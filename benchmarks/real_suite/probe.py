@@ -8,6 +8,8 @@ from pathlib import Path
 import _base_probe as base
 import pytest
 
+SUBTEST_REPORT = getattr(pytest, "SubtestReport", ())
+
 
 def _isolate():
     # The controller needs these until it starts workers or decides to fall
@@ -97,8 +99,17 @@ def pytest_runtest_call(item):
 
 
 def pytest_runtest_logreport(report):
-    if hasattr(report, "wasxfail"):
-        # Ordinary skip and xfail (or pass and XPASS) have the same outcome.
-        base.trace.write(f"{report.when}\tx{report.outcome}\t{report.nodeid}\n")
-    else:
-        base.pytest_runtest_logreport(report)
+    # A pytest 9 subtest shares its parent's node ID and call phase. Only the
+    # actual subtest report type can introduce an extra report for that call.
+    phase = report.when
+    xfail = hasattr(report, "wasxfail")
+    if isinstance(report, SUBTEST_REPORT):
+        if phase != "call":
+            raise ValueError("unexpected subtest report phase")
+        phase = "subtest"
+    elif phase == "subtest":
+        raise ValueError("unexpected subtest report type")
+    elif not xfail:
+        return base.pytest_runtest_logreport(report)
+    outcome = "x" + report.outcome if xfail else report.outcome
+    base.trace.write(f"{phase}\t{outcome}\t{report.nodeid}\n")

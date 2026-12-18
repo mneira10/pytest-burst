@@ -89,8 +89,12 @@ launch nested pytest during early plugin loading or fallback collection.
    and teardown in order. Skipped setup has no call. The controller's
    forwarded reports must agree independently, including for native Burst.
    Every sample must match the serial phase outcomes, distinguishing skips,
-   xfails and XPASS. Test order may differ. The probe observes pytest's call
-   hook and cannot inspect arbitrary code inside a test.
+   xfails and XPASS. For pytest 9's built-in subtests the probe compares
+   the number and order of subtest outcomes within each parent call. It
+   counts the parent once and rejects duplicate parent reports. It does
+   not compare subtest messages or parameters. Test order may differ.
+   The probe observes pytest's call hook and cannot inspect arbitrary code
+   inside a test.
 4. A Burst fallback diagnostic must coincide with a validated local execution
    and zero worker traces. Such rows are marked `fallback`. Even one suppresses
    that engine's timing summary for the series. Missing worker evidence alone

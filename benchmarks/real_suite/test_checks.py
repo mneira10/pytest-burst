@@ -131,6 +131,38 @@ def test_reject_bad_local_execution(sessions, bad):
         check(sessions)
 
 
+@pytest.mark.parametrize(
+    "middle",
+    [
+        [("subtest", "passed")],  # Missing parent report.
+        [("subtest", "failed"), ("call", "passed")],
+        [("call", "passed"), ("subtest", "passed")],
+        [("call", "passed"), ("call", "passed")],
+    ],
+)
+def test_only_subtests_can_precede_the_parent_call_report(sessions, middle):
+    sessions["gw0"].events["a"][2:-1] = middle
+    with pytest.raises(ValueError, match="invalid execution"):
+        check(sessions, reference=None)
+
+
+def test_subtests_preserve_order_and_multiplicity_without_extra_calls(sessions):
+    subtests = [("subtest", "passed"), ("subtest", "xskipped")]
+    sessions["gw0"].events["a"][2:2] = subtests
+    with pytest.raises(ValueError, match="controller reports"):
+        check(sessions)
+    sessions["main"].events["a"][1:1] = subtests
+    with pytest.raises(ValueError, match="outcomes"):
+        check(sessions)
+    reference = deepcopy(sessions["main"].events)
+    actual, _, _, calls = check(sessions, reference=reference)
+    assert calls == 2
+    assert actual == reference
+    reference["a"][1:3] = reversed(subtests)
+    with pytest.raises(ValueError, match="outcomes"):
+        check(sessions, reference=reference)
+
+
 @pytest.mark.parametrize("outcome", ["skipped", "xskipped", "xpassed"])
 def test_outcome_must_match_both_controller_and_reference(sessions, outcome):
     sessions["gw1"].events["b"][2] = ("call", outcome)
