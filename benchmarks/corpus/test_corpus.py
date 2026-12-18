@@ -1,8 +1,12 @@
 """Local fixtures only. No network, upstream checkouts or timing assertions."""
 
+import hashlib
 import json
+import os
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -70,14 +74,25 @@ def test_no_implicit_fetch_and_no_host_fallback(monkeypatch, tmp_path):
         assert "--unshare-all" in args and "--clearenv" in args
         assert ("--share-net" in args) == (phase == "fetch")
         assert ("--bind" in args) == (phase != "measure")
+        index = args.index("/etc/localtime")
+        assert args[index - 2 : index] == [
+            "--symlink",
+            "/usr/share/zoneinfo/Asia/Tokyo",
+        ]
+        assert args.count("/etc/localtime") == 1 and "/etc" not in args
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="corpus runner requires 3.11+")
-def test_all_sandbox_phases_use_the_recorded_umask(monkeypatch, tmp_path):
+def test_all_sandbox_phases_use_the_recorded_settings(monkeypatch, tmp_path, capsys):
     wheel = tmp_path / "fixture.whl"
     wheel.touch()
     results = tmp_path / "results"
     masks = []
+    zone = tmp_path / "zone"
+    zone.write_bytes(b"TZif fixture")
+    monkeypatch.setattr(local, "ZONE_FILE", zone)
+    restored = []
+    monkeypatch.setattr(local, "restore_ignored_signals", lambda: restored.append(1))
 
     def launch(args, **kwargs):
         assert args[0] == "bwrap"
@@ -94,7 +109,144 @@ def test_all_sandbox_phases_use_the_recorded_umask(monkeypatch, tmp_path):
     assert local.main() == 0
     campaign = json.loads((results / "campaign.json").read_text())
     assert campaign["sandbox_umask"] == "0022"
+    assert campaign["sandbox_timezone"] == "Asia/Tokyo"
+    assert (
+        campaign["sandbox_timezone_sha256"]
+        == hashlib.sha256(zone.read_bytes()).hexdigest()
+    )
+    assert campaign["restore_ignored_signals"] == ["SIGINT", "SIGQUIT"]
+    assert restored == [1]
     assert masks == [0o022] * 3
+    zone.write_bytes(b"TZif different")
+    sys.argv[3] = "attrs"
+    with pytest.raises(SystemExit):
+        local.main()
+    assert "fresh directory" in capsys.readouterr().err
+    zone.unlink()
+    with pytest.raises(SystemExit):
+        local.main()
+    assert "install tzdata" in capsys.readouterr().err
+    assert masks == [0o022] * 3
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal dispositions")
+def test_preserve_custom_signal_handlers(monkeypatch):
+    def custom_handler(signum, frame):
+        pass
+
+    monkeypatch.setattr(signal, "getsignal", lambda signum: custom_handler)
+    monkeypatch.setattr(signal, "signal", lambda *args: pytest.fail("replaced handler"))
+    local.restore_ignored_signals()
+
+
+@pytest.fixture(params=[False, True], ids=["foreground", "background"])
+def shell(request):
+    if sys.platform != "linux":
+        pytest.skip("Linux corpus launcher")
+    # Only the disposable Python processes signal themselves. Bash starts
+    # with known dispositions even if the outer test runner was backgrounded.
+    background = request.param
+    script = '"$@" & wait "$!"' if background else 'exec "$@"'
+    driver = """
+import local, signal, subprocess, sys
+for sig in (signal.SIGINT, signal.SIGQUIT):
+    assert (signal.getsignal(sig) == signal.SIG_IGN) == (sys.argv[1] == "True")
+local.restore_ignored_signals()
+assert signal.getsignal(signal.SIGQUIT) == signal.SIG_DFL
+try:
+    signal.raise_signal(signal.SIGINT)
+except KeyboardInterrupt:
+    pass
+else:
+    sys.exit("runner ignored SIGINT")
+child = subprocess.run(sys.argv[2:], check=False, start_new_session=True, timeout=10)
+sys.exit(child.returncode)
+"""
+
+    def launch(child):
+        bash = ["env", "--default-signal=INT,QUIT", "bash", "-c", script, "bash"]
+        return subprocess.run(
+            [*bash, sys.executable, "-c", driver, str(background), *child],
+            check=False,
+            cwd=local.HERE,
+            env={"PATH": os.environ["PATH"]},
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            timeout=15,
+            capture_output=True,
+        )
+
+    return launch
+
+
+def test_pytest_handles_interrupt(shell, tmp_path):
+    test = tmp_path / "test_interrupt.py"
+    test.write_text(
+        "import signal\n"
+        "def test_interrupt():\n"
+        "    assert signal.getsignal(signal.SIGQUIT) == signal.SIG_DFL\n"
+        "    signal.raise_signal(signal.SIGINT)\n"
+    )
+    result = shell(
+        [sys.executable, "-Im", "pytest", "--disable-plugin-autoload", "-q", test]
+    )
+    assert result.returncode == 2, result
+    assert b"KeyboardInterrupt" in result.stdout
+
+
+def test_offline_sandbox_interrupt_and_localtime(shell, tmp_path):
+    if not shutil.which("bwrap") or not shutil.which("uv"):
+        pytest.skip("requires Bubblewrap and uv")
+    inputs, work = tmp_path / "input", tmp_path / "work"
+    inputs.mkdir()
+    (work / "project").mkdir(parents=True)
+    check = """
+import os, signal, time
+assert "TZ" not in os.environ and time.localtime(0).tm_hour == 9
+assert open("/etc/localtime", "rb").read(4) == b"TZif"
+assert not os.path.exists("/etc/passwd")
+assert signal.getsignal(signal.SIGQUIT) == signal.SIG_DFL
+try:
+    signal.raise_signal(signal.SIGINT)
+except KeyboardInterrupt:
+    pass
+else:
+    raise AssertionError("sandbox ignored SIGINT")
+"""
+    args = local.sandbox(inputs, work, "measure")
+    result = shell([*args, "/python/bin/python3", "-ISc", check])
+    if b"bwrap: " in result.stderr and (
+        b"namespace" in result.stderr or b"Operation not permitted" in result.stderr
+    ):
+        pytest.skip(f"Bubblewrap unavailable: {result.stderr!r}")
+    assert result.returncode == 0, result
+
+
+@pytest.mark.parametrize("status", [0, 1, "timeout"])
+def test_java_diagnostic_keeps_fpdf2_attempt(monkeypatch, tmp_path, capsys, status):
+    wheel = tmp_path / "fixture.whl"
+    wheel.touch()
+    options = SimpleNamespace(wheel=wheel, repeats=3, timeout=30)
+    phases = []
+
+    def launch(args, log, limit):
+        if args[-2:] == ["java", "-version"]:
+            assert args[0] == "bwrap" and "--share-net" not in args
+            assert "--bind" not in args and "--clearenv" in args
+            if status == "timeout":
+                raise subprocess.TimeoutExpired(args, limit)
+            return subprocess.CompletedProcess(args, status)
+        phases.append(args[-2] if args[-1] == "fpdf2" else "measure")
+        return subprocess.CompletedProcess(args, 0, stdout=b'{"selected": 42}')
+
+    monkeypatch.setattr(local, "launch_sandbox", launch)
+    log = tmp_path / "fpdf2.log"
+    with log.open("wb") as stream:
+        result = local.execute(options, "fpdf2", stream)
+    assert phases == ["fetch", "build", "measure"]
+    assert result == {"selected": 42, "java_available": status == 0}
+    assert ("JRE" in log.read_text()) == (status != 0)
+    assert ("java -version" in capsys.readouterr().err) == (status != 0)
 
 
 def test_placement_modes():
