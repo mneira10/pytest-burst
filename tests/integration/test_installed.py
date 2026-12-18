@@ -54,7 +54,9 @@ def test_one_junit_suite_for_multiple_files(tmp_path, launcher):
     cases = {case.get("name"): case for case in suite.findall("testcase")}
     assert set(cases) == {"test_pass", "test_skip", "test_failure"}
     assert cases["test_skip"].find("skipped").get("message") == "offline"
-    assert "assert 2 == 3" in cases["test_failure"].find("failure").text
+    failure = cases["test_failure"].find("failure")
+    assert failure.get("message") == "assert 2 == 3"
+    assert "assert 2 == 3" in failure.text
 
 
 def test_session_teardown_failure_cannot_pass_or_replay(tmp_path):

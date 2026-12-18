@@ -1,0 +1,73 @@
+{
+  "machine": {
+    "os": "Linux",
+    "arch": "x86_64",
+    "logical_cpus": 16,
+    "affinity": [2, 3, 4, 5],
+    "python": "3.12.14",
+    "packages": {"pytest": "9.2.0", "pytest-xdist": "3.9.0", "pytest-burst": "0.1.0"}
+  },
+  "packages": {
+    "pypdf": "7.4.0",
+    "mypy": "2.5.0",
+    "brotli": "1.2.1",
+    "fonttools": "4.69.1",
+    "ast_serialize": "0.13.1",
+    "ruff": "0.17.7",
+    "pillow": "13.0.0",
+    "typing_extensions": "4.16.0",
+    "librt": "0.17.0",
+    "pathspec": "1.1.1",
+    "typeguard": "4.7.0",
+    "pytest-benchmark": "5.3.1",
+    "arabic-reshaper": "3.1.0",
+    "execnet": "2.1.2",
+    "pytest": "9.2.0",
+    "types-PyYAML": "6.0.12.20261216",
+    "cryptography": "51.0.1",
+    "pluggy": "1.7.0",
+    "pytest-cov": "7.1.0",
+    "defusedxml": "0.7.1",
+    "fpdf2": "2.9.0",
+    "py-cpuinfo2": "10.1.1",
+    "pytest-socket": "0.8.1",
+    "python-bidi": "0.6.12",
+    "pytest-timeout": "2.4.0",
+    "cffi": "2.1.1",
+    "mypy_extensions": "1.2.0",
+    "iniconfig": "2.3.1",
+    "Pygments": "2.21.0",
+    "packaging": "26.4",
+    "pycparser": "3.12",
+    "flit_core": "4.2.0",
+    "pytest-burst": "0.1.0",
+    "pytest-xdist": "3.9.0",
+    "coverage": "7.18.0",
+    "PyYAML": "6.0.5"
+  },
+  "collection": {
+    "engine": "serial",
+    "command": ["python", "-m", "pytest", "tests", "--cov=pypdf", "--cov-append", "-n", "auto", "-vv", "-p", "no:benchmark", "-p", "no:burst", "-n", "0", "--collect-only"],
+    "load1": 1.55712890625,
+    "exit_status": 0,
+    "exit_ns": 19527395659,
+    "plugins": [["pytest_cov", "pytest-cov"], ["socket", "pytest-socket"], ["timeout", "pytest-timeout"], ["typeguard", "typeguard"]]
+  },
+  "samples": [],
+  "selected": 3151,
+  "selection_sha256": "c90454ec77a556269263037f620dda03ab1f49f2dd2590520334866d5f5df9ce",
+  "reference": {
+    "engine": "serial",
+    "command": ["python", "-m", "pytest", "tests", "--cov=pypdf", "--cov-append", "-n", "auto", "-vv", "-p", "no:benchmark", "-p", "no:burst", "-n", "0"],
+    "load1": 1.39794921875
+  },
+  "error": "reference timed out",
+  "campaign": {
+    "manifest": "6bee4b249dca0eb8a1dbd2567b02af088ebeecd95e835f6f39899237f75326f4",
+    "wheel": "edb62861594dd585ea08be015cf076f8bad993c7c57454e3b7f2481f2a74ff81",
+    "repeats": 3,
+    "timeout": 120,
+    "python": "3.12.14 (main, Sep  1 2026, 14:16:52) [Clang 22.1.3 ]"
+  },
+  "revision": "2a69aa1e31b1d921b0c318eed3d5631ccd339d0b"
+}

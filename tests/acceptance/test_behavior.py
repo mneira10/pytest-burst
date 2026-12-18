@@ -34,7 +34,8 @@ def test_outcomes(tmp_path, runner, failing):
             def test_failure(request):
                 record(request)
                 print("captured from failing test")
-                assert 3 == 4
+                value = 42
+                assert value == 17
         """
         expected.append("test_failure.py::test_failure")
     result = run(tmp_path, runner, files)
@@ -47,10 +48,56 @@ def test_outcomes(tmp_path, runner, failing):
         for detail in (
             "1 failed",
             "test_failure.py::test_failure",
-            "assert 3 == 4",
+            "assert 42 == 17",
             "captured from failing test",
         ):
             assert detail in result.output
+
+
+@pytest.mark.parametrize("runner", [SERIAL, *BURST])
+def test_comparison_details(tmp_path, runner, monkeypatch):
+    # Pytest shows full diffs on CI even if the worker lost -vv.
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("BUILD_NUMBER", raising=False)
+    files = {
+        "comparisons.py": """
+            def pytest_assertrepr_compare(op, left, right):
+                if op == "==" and left == "red":
+                    return ["color mismatch", f"expected {right}, got {left}"]
+        """,
+        "test_compare.py": """
+            from probe import record
+            pytest_plugins = ["comparisons"]
+
+            def test_diff(request):
+                record(request)
+                print("captured during comparison")
+                actual = [1, 2, 3]
+                assert actual == [1, 4, 3]
+
+            def test_custom(request):
+                record(request)
+                assert "red" == "blue"
+        """,
+    }
+    result = run(tmp_path, runner, files, "-vv", "--tb=short")
+    result.check(1, ["test_compare.py::test_diff", "test_compare.py::test_custom"])
+    if runner in BURST:
+        assert all(event.worker for event in result.events)
+        assert "falling back" not in result.output
+    assert "At index 1 diff: 2 != 4" in result.output
+    assert "Full diff:" in result.output
+    assert "assert color mismatch" in result.output
+    assert "expected blue, got red" in result.output
+    assert "get_terminal_writer" not in result.output
+    for detail in (
+        "test session starts",
+        "Captured stdout call",
+        "captured during comparison",
+        "short test summary info",
+        "2 failed",
+    ):
+        assert result.output.count(detail) == 1
 
 
 @pytest.mark.parametrize("runner", [SERIAL, *BURST])

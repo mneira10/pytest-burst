@@ -73,7 +73,10 @@ serial fallback is a completed measurement.
   tree and venv read-only. It copies the working files (excluding Git
   metadata) to a fresh writable tree before each clock starts.
 * Bubblewrap clears the environment and uses a private home, temporary
-  directory, devices and process namespace. It exposes the system software
+  directory, devices and process namespace. Each sandbox starts with umask
+  `0022` so the host's file creation mask does not affect permission tests.
+  The runner records this setting in `campaign.json`. Host logs and results
+  retain your own umask. The sandbox exposes the system software
   tree, base interpreter, uv, explicit harness inputs and disposable work
   directory. No host home, credential agents, host pytest configuration or
   results directory is mounted. There is no unsandboxed retry. Use a
@@ -111,8 +114,10 @@ number in parentheses counts workers making calls. A serial controller has
 zero workers. Call hooks cannot establish CPU overlap. The
 per-project JSON records the commands, plugin lists, installed versions,
 machine, load, first setup, each executor's first call and call count, hashes,
-fallback reasons, exit status and raw timings. See the adjacent log on
-failure. Review both before sharing.
+fallback reasons, exit status and raw timings. On a nonzero pytest exit or
+timeout, the adjacent log includes up to the last 8,000 bytes of captured
+pytest output. Buffered output may be missing. The last visible test may
+have finished before the timeout. Review the JSON and log before sharing.
 
 **The denominator is always all 20 pins.** The 90% target requires 18 wins.
 

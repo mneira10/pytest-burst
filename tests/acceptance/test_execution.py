@@ -74,6 +74,25 @@ def test_worker_identity(tmp_path, runner):
     result.check_workers()
 
 
+def test_progress_cannot_split_a_scheduler_trace(tmp_path):
+    # Force the write order observed when pytest reports progress in the
+    # middle of a multi-write scheduler diagnostic.
+    source = """
+        import os
+
+        def test_writes():
+            os.write(2, b"burst: gw1 stole task 4 from gw0: ")
+            os.write(1, b".progress.")
+            os.write(2, b"test_unit_4.py::test_start\\n")
+    """
+    result = run(tmp_path, "serial", {"test_io.py": source}, "-s", trace=True)
+    assert result.status == 0, result.output
+    assert ".progress." in result.output
+    assert (
+        "burst: gw1 stole task 4 from gw0: test_unit_4.py::test_start" in result.output
+    )
+
+
 @pytest.mark.parametrize("runner", BURST)
 def test_steal_while_one_worker_is_busy(tmp_path, runner):
     # Whichever test starts first holds its worker until all five peers finish.

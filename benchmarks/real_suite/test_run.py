@@ -131,6 +131,53 @@ def test_grouped_selectors_use_normalized_paths_and_opaque_parameters():
     assert not run.grouped_selectors([first, "./" + first, "test_b.py::test_two"])
 
 
+def test_probe_rejects_subtest_phase_on_an_ordinary_report(monkeypatch):
+    monkeypatch.setitem(sys.modules, "_base_probe", SimpleNamespace())
+    probe = runpy.run_path(str(run.HERE / "probe.py"))
+    with pytest.raises(ValueError, match="subtest report type"):
+        probe["pytest_runtest_logreport"](SimpleNamespace(when="subtest"))
+
+
+@pytest.mark.skipif(pytest.version_tuple[0] < 9, reason="built-in pytest subtests")
+def test_subtest_reports_match_across_serial_and_xdist(tmp_path, monkeypatch):
+    pytest.importorskip("xdist")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "test_example.py").write_text(
+        "import unittest\n"
+        "import pytest\n"
+        "class Example(unittest.TestCase):\n"
+        "    def test_loop(self):\n"
+        "        for i in range(2):\n"
+        "            with self.subTest(i=i):\n"
+        "                assert i < 2\n"
+        "def test_cases(subtests):\n"
+        "    with subtests.test('skip'):\n"
+        "        pytest.skip('not available')\n"
+        "    with subtests.test('xfail'):\n"
+        "        pytest.xfail('known issue')\n"
+    )
+    options = SimpleNamespace(
+        selectors=["test_example.py"],
+        targets=["test_example.py"],
+        workers=2,
+        nested_pytest=False,
+        timeout=30,
+    )
+    expected = run.invoke(options, "serial", "collect")
+    reference, row = run.invoke(options, "serial", "reference", expected)
+    assert row["calls"] == 2
+    assert reference["test_example.py::Example::test_loop"][1:-2] == [
+        ("subtest", "passed"),
+        ("subtest", "passed"),
+    ]
+    assert reference["test_example.py::test_cases"][1:-2] == [
+        ("subtest", "skipped"),
+        ("subtest", "xskipped"),
+    ]
+    _, row = run.invoke(options, "xdist", "sample", expected, reference)
+    assert row["calls"] == 2
+
+
 CONTROLLER = "tests/integration/test_controller.py::"
 FIRST = CONTROLLER + "test_forwards_ordered_events_and_waits_for_shutdown"
 SECOND = CONTROLLER + "test_late_teardown_failure_overrides_passing_reports"

@@ -23,7 +23,7 @@ import pytest
 from _pytest.config import default_plugins
 from _pytest.main import pytest_ignore_collect
 from _pytest.python import path_matches_patterns
-from pluggy import HookImpl
+from pluggy import HookCaller, HookImpl
 
 from ._plugins import WORKER_PLUGINS, plugin_reason
 
@@ -65,11 +65,11 @@ _FULL_RUN_OPTIONS = (
 )
 
 
-def _project_modifyitems(config: pytest.Config) -> list[HookImpl]:
+def _project_hooks(config: pytest.Config, hook: HookCaller) -> list[HookImpl]:
     manager = config.pluginmanager
     return [
         impl
-        for impl in manager.hook.pytest_collection_modifyitems.get_hookimpls()
+        for impl in hook.get_hookimpls()
         if isinstance(impl.plugin, ModuleType)
         and impl.plugin in manager._conftest_plugins
     ]
@@ -87,6 +87,7 @@ def _project_ignores(config: pytest.Config) -> set[Path]:
 def _plugin_reason(config: pytest.Config) -> str | None:
     manager = config.pluginmanager
     active_cov = None
+    hypothesis = False
     dist = config.getoption("dist", default=None)
     for name, plugin in manager.list_name_plugin():
         if plugin is None:  # Blocked with -p no:...
@@ -108,6 +109,12 @@ def _plugin_reason(config: pytest.Config) -> str | None:
                     return f"{name} sets unsupported collect_ignore"
             # Ask pluggy for effective hook names, including specname aliases.
             for hook in manager.get_hookcallers(plugin) or ():
+                if hook.name == "pytest_configure" and hypothesis:
+                    from ._profiles import supports_profile
+
+                    hooks = _project_hooks(config, hook)
+                    if len(hooks) == 1 and supports_profile(hooks[0]):
+                        continue
                 # Placement workers see the entire selection and agree on
                 # final node IDs and keys, including marks added by this hook.
                 if hook.name == "pytest_collection_modifyitems":
@@ -116,7 +123,7 @@ def _plugin_reason(config: pytest.Config) -> str | None:
                     if dist == "worksteal":
                         from ._collection import supports_modifyitems
 
-                        hooks = _project_modifyitems(config)
+                        hooks = _project_hooks(config, hook)
                         if len(hooks) == 1 and supports_modifyitems(hooks[0]):
                             continue
                     return (
@@ -140,6 +147,9 @@ def _plugin_reason(config: pytest.Config) -> str | None:
                 return reason
             if name == "pytest_cov":
                 active_cov = manager.getplugin("_cov")
+            if name == "hypothesispytest":
+                # Only a verified entry point loaded before project hooks.
+                hypothesis = True
             continue
         # The benchmark harness loads its observer in both the controller
         # and workers. A changed hook set needs review before timing it.
@@ -225,7 +235,15 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
     manager = config.pluginmanager
     # An explicitly selected directory can load a test*/conftest.py that
     # --ignore later prunes. All workers could agree while missing its hook.
-    required = {Path(impl.plugin_name) for impl in _project_modifyitems(config)}
+    required = {
+        Path(impl.plugin_name)
+        for impl in _project_hooks(config, config.hook.pytest_collection_modifyitems)
+    }
+    # Even a hook-free conftest can register a Hypothesis profile. It must
+    # run before pytest_configure, not when a worker collects the first file.
+    hypothesis = manager.hasplugin("hypothesispytest")
+    if hypothesis:
+        required.update(Path(p.__file__) for p in manager._conftest_plugins)
     ignores = _project_ignores(config)
     required.update(ignores)
     for anchor in anchors or [cwd]:
@@ -252,6 +270,10 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
     if missing := required & ignores:
         return f"worker startup may omit collect_ignore in {min(missing)}"
     if required:
+        if hypothesis:
+            return (
+                f"worker startup may omit Hypothesis configuration in {min(required)}"
+            )
         return f"worker startup may omit collection hook in {min(required)}"
     return None
 
@@ -547,7 +569,7 @@ def _target_reason(config: pytest.Config) -> str | None:
 
 def full_collection_reason(config: pytest.Config) -> str | None:
     """Explain why an approved worksteal run needs full worker collection."""
-    if hooks := _project_modifyitems(config):
+    if hooks := _project_hooks(config, config.hook.pytest_collection_modifyitems):
         return f"{hooks[0].plugin_name} implements pytest_collection_modifyitems"
     # Streaming turns discovered children into explicit file arguments,
     # which would bypass pytest's own scoped ignore checks.
@@ -555,6 +577,8 @@ def full_collection_reason(config: pytest.Config) -> str | None:
         return f"{min(ignores)} sets collect_ignore"
     if config.pluginmanager.hasplugin("randomly") and config.option.randomly_reorganize:
         return "pytest-randomly reorders the full selection"
+    if config.pluginmanager.hasplugin("hypothesispytest"):
+        return "Hypothesis draws constants from all collected modules"
     return None
 
 

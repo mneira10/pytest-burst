@@ -71,6 +71,10 @@ def pytest_load_initial_conftests(
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    if _worker() and os.environ.pop("_PYTEST_BURST_HYPOTHESIS", None):
+        from ._hypothesis import start_worker
+
+        start_worker(config)
     if not _xdist(config):
         config.addinivalue_line(
             "markers",

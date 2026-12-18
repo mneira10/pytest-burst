@@ -1,0 +1,64 @@
+{
+  "machine": {
+    "os": "Linux",
+    "arch": "x86_64",
+    "logical_cpus": 16,
+    "affinity": [2, 3, 4, 5],
+    "python": "3.12.14",
+    "packages": {"pytest": "9.2.0", "pytest-xdist": "3.9.0", "pytest-burst": "0.1.0"}
+  },
+  "packages": {
+    "build": "1.6.1",
+    "pip": "26.3.1",
+    "uv": "0.13.17",
+    "virtualenv": "21.18.1",
+    "coverage": "7.18.0",
+    "flit_core": "4.2.0",
+    "pytest-rerunfailures": "16.7",
+    "pytest-xdist": "3.9.0",
+    "setuptools": "84.2.1",
+    "filelock": "4.6.1",
+    "Pygments": "2.21.0",
+    "pytest-cov": "7.1.0",
+    "execnet": "2.1.2",
+    "distlib": "0.4.5",
+    "pytest-mock": "3.17.0",
+    "pyproject_hooks": "1.3.3",
+    "wheel": "0.48.0",
+    "iniconfig": "2.3.1",
+    "vcs-versioning": "2.6.0",
+    "packaging": "26.4",
+    "python-discovery": "1.9.14",
+    "covdefaults": "2.3.0",
+    "setuptools-scm": "10.3.4",
+    "pytest": "9.2.0",
+    "pytest-burst": "0.1.0",
+    "platformdirs": "4.15.1",
+    "pluggy": "1.7.0"
+  },
+  "collection": {
+    "engine": "serial",
+    "command": ["pytest", "-ra", "--cov", "--cov-config", "pyproject.toml", "--cov-report=html:/tmp/htmlcov", "--cov-context=test", "--cov-report=xml:/tmp/coverage.xml", "--cov-report", "term-missing", "-n", "auto", "-p", "no:burst", "-n", "0", "--collect-only"],
+    "load1": 2.53369140625,
+    "exit_status": 0,
+    "exit_ns": 2891660957,
+    "plugins": [["platformdirs", "platformdirs"], ["pytest_cov", "pytest-cov"], ["pytest_mock", "pytest-mock"], ["rerunfailures", "pytest-rerunfailures"]]
+  },
+  "samples": [],
+  "selected": 431,
+  "selection_sha256": "8105edde7982ddd15a784b60271674c5f4323cf55e8a464f29c9d0ef45b1bdf9",
+  "reference": {
+    "engine": "serial",
+    "command": ["pytest", "-ra", "--cov", "--cov-config", "pyproject.toml", "--cov-report=html:/tmp/htmlcov", "--cov-context=test", "--cov-report=xml:/tmp/coverage.xml", "--cov-report", "term-missing", "-n", "auto", "-p", "no:burst", "-n", "0"],
+    "load1": 2.53369140625
+  },
+  "error": "reference timed out",
+  "campaign": {
+    "manifest": "6bee4b249dca0eb8a1dbd2567b02af088ebeecd95e835f6f39899237f75326f4",
+    "wheel": "edb62861594dd585ea08be015cf076f8bad993c7c57454e3b7f2481f2a74ff81",
+    "repeats": 3,
+    "timeout": 120,
+    "python": "3.12.14 (main, Sep  1 2026, 14:16:52) [Clang 22.1.3 ]"
+  },
+  "revision": "acd4701f6321b91023ed912f3719124413e0c376"
+}
