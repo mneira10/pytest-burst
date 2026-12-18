@@ -61,6 +61,15 @@ jobs:
           uv pip install "pytest-xdist>=3.6,<4"
           uv run --no-project python -m pytest tests/plugin tests/acceptance tests/packaging
 
+      # Hypothesis 6.177.0 requires Python >=3.11. Exercise both pytest lines
+      # on Python 3.12 in a separate environment with the built wheel.
+      - name: Check installed Hypothesis and optional failure patches on Python 3.12
+        run: |
+          uv venv --python 3.12 target/hypothesis
+          uv pip install --python target/hypothesis dist/*.whl "pytest==${{ matrix.versions.pytest }}" \
+            "pytest-xdist>=3.6,<4" "hypothesis[codemods]==6.177.0"
+          uv run --no-project --python target/hypothesis python -m pytest tests/acceptance/test_hypothesis.py
+
       - name: Check installed coverage, socket and randomization plugins together
         run: |
           uv pip install pytest-cov==7.1.0 pytest-socket==0.8.1 "pytest-randomly>=5.0.0,<=5.1.0"

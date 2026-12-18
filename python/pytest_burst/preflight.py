@@ -213,6 +213,11 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
     # An explicitly selected directory can load a test*/conftest.py that
     # --ignore later prunes. All workers could agree while missing its hook.
     required = {Path(impl.plugin_name) for impl in _project_modifyitems(config)}
+    # Even a hook-free conftest can register a Hypothesis profile. It must
+    # run before pytest_configure, not when a worker collects the first file.
+    hypothesis = manager.hasplugin("hypothesispytest")
+    if hypothesis:
+        required.update(Path(p.__file__) for p in manager._conftest_plugins)
     for anchor in anchors or [cwd]:
         if anchor in paths and not required:
             continue
@@ -235,6 +240,10 @@ def _worker_conftest_reason(config: pytest.Config, paths: set[Path]) -> str | No
             ):
                 return f"unloaded worker conftest {path}"
     if required:
+        if hypothesis:
+            return (
+                f"worker startup may omit Hypothesis configuration in {min(required)}"
+            )
         return f"worker startup may omit collection hook in {min(required)}"
     return None
 
@@ -532,6 +541,8 @@ def full_collection_reason(config: pytest.Config) -> str | None:
         return f"{hooks[0].plugin_name} implements pytest_collection_modifyitems"
     if config.pluginmanager.hasplugin("randomly") and config.option.randomly_reorganize:
         return "pytest-randomly reorders the full selection"
+    if config.pluginmanager.hasplugin("hypothesispytest"):
+        return "Hypothesis draws constants from all collected modules"
     return None
 
 
