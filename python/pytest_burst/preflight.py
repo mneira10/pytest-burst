@@ -73,6 +73,14 @@ def _project_hooks(config: pytest.Config, hook: HookCaller) -> list[HookImpl]:
     ]
 
 
+def _wraps(plugin: object, hook: HookCaller) -> bool:
+    # Inspect the registered implementation, including specname aliases.
+    return any(
+        impl.plugin is plugin and (impl.wrapper or impl.hookwrapper)
+        for impl in hook.get_hookimpls()
+    )
+
+
 def _project_ignores(config: pytest.Config) -> set[Path]:
     # Even an empty list can override an ancestor's exclusions.
     return {
@@ -80,6 +88,53 @@ def _project_ignores(config: pytest.Config) -> set[Path]:
         for module in config.pluginmanager._conftest_plugins
         if "collect_ignore" in vars(module)
     }
+
+
+def _timeout_reason(config: pytest.Config, plugin: ModuleType) -> str | None:
+    """Explain a known serial-only plugin. Leave other registrations unknown."""
+    manager = config.pluginmanager
+    dist = next((d for p, d in manager.list_plugin_distinfo() if p is plugin), None)
+    file = vars(plugin).get("__file__")
+    if (
+        plugin.__name__ != "pytest_timeout"
+        or dist is None
+        or (dist.project_name or "").lower() != "pytest-timeout"
+        or dist.version != "2.4.0"
+        or type(file) is not str
+        or Path(file) != Path(dist.locate_file("pytest_timeout.py")).absolute()
+    ):
+        return None
+    if [
+        ep.value
+        for ep in dist.entry_points
+        if ep.group == "pytest11" and ep.name == "timeout"
+    ] != ["pytest_timeout"]:
+        return None
+
+    # Read the plugin's resolved settings, including ini and PYTEST_TIMEOUT.
+    # An explicit session limit of zero sets a deadline, unlike an omitted one.
+    key = vars(plugin).get("SESSION_EXPIRE_KEY")
+    if not isinstance(key, pytest.StashKey) or key not in config.stash:
+        return None
+    if config.stash[key]:
+        return "pytest-timeout session deadline can stop the whole run between tests"
+    timeout = vars(config).get("_env_timeout")
+    method = vars(config).get("_env_timeout_method")
+    if timeout is not None and type(timeout) is not float:
+        return None
+    if method not in ("signal", "thread"):
+        return None
+    if timeout is not None and timeout > 0:
+        if method == "thread":
+            return (
+                f"pytest-timeout thread timer ({timeout}s default) "
+                "can exit before fixture teardown"
+            )
+        return (
+            f"pytest-timeout signal timer ({timeout}s default) "
+            "can be replaced by a thread timer via a marker"
+        )
+    return "pytest-timeout markers can arm thread timers even with --timeout=0"
 
 
 def _plugin_reason(config: pytest.Config) -> str | None:
@@ -139,6 +194,8 @@ def _plugin_reason(config: pytest.Config) -> str | None:
 
         if isinstance(plugin, ModuleType):
             module = plugin.__name__
+            if name == "timeout" and (reason := _timeout_reason(config, plugin)):
+                return reason
         elif isinstance(plugin, type):  # e.g. LegacyTmpdirPlugin on pytest 8
             module = plugin.__module__
         else:
@@ -178,7 +235,15 @@ def _plugin_reason(config: pytest.Config) -> str | None:
             hook.name for hook in manager.get_hookcallers(plugin) or ()
         } == {"pytest_addoption", "pytest_cmdline_main"}:
             continue
-        return f"unknown pytest plugin {name} ({module})"
+        reason = f"unknown pytest plugin {name} ({module})"
+        if _wraps(plugin, config.hook.pytest_runtest_protocol) and _wraps(
+            plugin, config.hook.pytest_fixture_setup
+        ):
+            return (
+                f"{reason} wraps pytest_runtest_protocol and pytest_fixture_setup. "
+                "Use -n 0 to keep fixture setup and cleanup in one process"
+            )
+        return reason
     return None
 
 
