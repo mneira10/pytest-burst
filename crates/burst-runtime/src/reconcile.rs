@@ -10,8 +10,16 @@ pub(crate) struct Task {
     pub id: u64,
     phase: Phase,
     selection: Option<Selection>,
-    last_checkpoint: Option<usize>,
-    needs_lookahead: bool,
+    checkpoints: Checkpoints,
+}
+
+// A placement task can pause once for lookahead. Only an adaptive batch
+// accepts repeated checkpoints and needs the preceding progress cursor.
+#[derive(PartialEq, Eq)]
+enum Checkpoints {
+    Disabled,
+    Adaptive(usize),
+    Placement,
 }
 
 enum Phase {
@@ -32,21 +40,20 @@ impl Task {
             id,
             phase: Phase::Collecting,
             selection: None,
-            last_checkpoint: None,
-            needs_lookahead: false,
+            checkpoints: Checkpoints::Disabled,
         }
     }
 
     pub fn adaptive(id: u64) -> Self {
         Self {
-            last_checkpoint: Some(0),
+            checkpoints: Checkpoints::Adaptive(0),
             ..Self::new(id)
         }
     }
 
     pub fn deferred_placement(id: u64) -> Self {
         Self {
-            needs_lookahead: true,
+            checkpoints: Checkpoints::Placement,
             ..Self::new(id)
         }
     }
@@ -55,7 +62,7 @@ impl Task {
         if !matches!(self.phase, Phase::AwaitingLookahead) {
             return Err("unexpected placement lookahead");
         }
-        self.needs_lookahead = false;
+        self.checkpoints = Checkpoints::Disabled;
         self.phase = Phase::Running;
         Ok(())
     }
@@ -89,7 +96,7 @@ impl Task {
     }
 
     pub fn resume(&mut self, completed: usize) -> Result<(), &'static str> {
-        if self.checkpoint().is_none() || self.last_checkpoint != Some(completed) {
+        if self.checkpoint().is_none() || self.checkpoints != Checkpoints::Adaptive(completed) {
             return Err("stale checkpoint");
         }
         self.phase = Phase::Running;
@@ -124,7 +131,7 @@ impl Task {
             if !matches!(self.phase, Phase::Released) || selection.nodeids != nodeids {
                 return Err("start differs from retained selection");
             }
-            self.last_checkpoint = None;
+            self.checkpoints = Checkpoints::Disabled;
             self.phase = Phase::Running;
         } else {
             self.phase = Phase::Starting(nodeids.to_vec());
@@ -170,7 +177,9 @@ impl Task {
                 let selection = self.selection.as_mut().ok_or("missing active selection")?;
                 // A placement checkpoint cannot release any part of this unit.
                 // Require it at a complete item boundary, even after a skip.
-                if self.needs_lookahead && selection.index + 1 == selection.nodeids.len() {
+                if self.checkpoints == Checkpoints::Placement
+                    && selection.index + 1 == selection.nodeids.len()
+                {
                     if !matches!(event, WorkerEvent::Checkpoint { completed, .. }
                         if *completed == selection.index && selection.expected == "setup")
                     {
@@ -181,7 +190,7 @@ impl Task {
                 }
                 match event {
                     WorkerEvent::Checkpoint { completed, .. } => {
-                        if self.last_checkpoint.is_none_or(|last| last >= *completed)
+                        if !matches!(self.checkpoints, Checkpoints::Adaptive(last) if last < *completed)
                             || *completed != selection.index
                             || selection.expected != "setup"
                             || selection.nodeids.len() - selection.index < 2
@@ -190,7 +199,7 @@ impl Task {
                         {
                             return Err("invalid batch checkpoint".into());
                         }
-                        self.last_checkpoint = Some(*completed);
+                        self.checkpoints = Checkpoints::Adaptive(*completed);
                         self.phase = Phase::Prepared;
                     }
                     WorkerEvent::Collected { .. } | WorkerEvent::Placement { .. } => {

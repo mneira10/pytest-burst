@@ -138,8 +138,9 @@ Rust sources and manifests were unchanged through the base. All Python
 package files were replaced and checked against the respective source.
 For the paired launches only, each environment's binary was replaced with
 its own `CARGO_PROFILE_DEV_DEBUG=0 cargo build --offline --locked` output.
-The pilot predates the mixed-size guard and interrupt recheck. The final
-pairs use this branch's guard. No optimized candidate was timed.
+The pilot predates the mixed-size guard and interrupt recheck. The guarded
+pairs used `ba215c8`, before the runtime combined the two checkpoint fields
+into one enum to keep task size down. No optimized candidate was timed.
 Each launch acquired the shared lock, checked temperature at or below
 62 °C and rested between runs. Package throttle time stayed at 5,623,944 ms.
 Timing stopped after the last small pair. No upstream projects were run.
