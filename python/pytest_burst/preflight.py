@@ -140,6 +140,7 @@ def _timeout_reason(config: pytest.Config, plugin: ModuleType) -> str | None:
 def _plugin_reason(config: pytest.Config) -> str | None:
     manager = config.pluginmanager
     active_cov = None
+    active_contexts = None
     hypothesis = False
     dist = config.getoption("dist", default=None)
     for name, plugin in manager.list_name_plugin():
@@ -149,6 +150,10 @@ def _plugin_reason(config: pytest.Config) -> str | None:
             # Only the exact instance checked with its installed entry point.
             if plugin is not active_cov:
                 return "pytest-cov controller without a verified entry point"
+            continue
+        if name == "_cov_contexts":
+            if plugin is not active_contexts:
+                return "pytest-cov contexts without a verified controller"
             continue
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             if "__getattr__" in vars(plugin):
@@ -202,6 +207,8 @@ def _plugin_reason(config: pytest.Config) -> str | None:
                 return reason
             if name == "pytest_cov":
                 active_cov = manager.getplugin("_cov")
+                if active_cov is not None:
+                    active_contexts = manager.getplugin("_cov_contexts")
             if name == "hypothesispytest":
                 # Only a verified entry point loaded before project hooks.
                 hypothesis = True
