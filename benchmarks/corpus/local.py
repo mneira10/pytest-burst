@@ -139,14 +139,18 @@ def launch_sandbox(args, log, limit):
     )
 
 
-def check_java(inputs, work, log):
+def java_available(inputs, work, log):
     # A host PATH lookup can follow /etc/alternatives outside the sandbox.
     args = sandbox(inputs, work, "measure") + ["java", "-version"]
     try:
-        if launch_sandbox(args, log, 10).returncode == 0:
-            return True
+        return launch_sandbox(args, log, 10).returncode == 0
     except subprocess.TimeoutExpired:
-        pass
+        return False
+
+
+def check_java(inputs, work, log):
+    if java_available(inputs, work, log):
+        return True
     warning = (
         "fpdf2: java -version failed or timed out in the offline sandbox. "
         "Table extraction tests need a JRE with a working /usr/bin/java "
