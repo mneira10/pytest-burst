@@ -367,6 +367,18 @@ def test_grouped_selectors_stay_opaque_and_do_not_import_files(tmp_path):
     )
 
 
+@pytest.mark.parametrize("last", ["::test_a[2]", "::test_a", "::", ""])
+def test_repeated_filename_still_checks_aliases_and_overlap(tmp_path, last):
+    write(tmp_path / "test_a.py", "raise AssertionError('early import')")
+    assert decide(
+        tmp_path,
+        "test_a.py::test_a[1]",
+        "./test_a.py::test_a[2]",
+        "test_a.py::test_a[3]",
+        "test_a.py" + last,
+    )
+
+
 @pytest.mark.parametrize(
     "first,second",
     [

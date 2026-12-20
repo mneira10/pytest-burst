@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from textwrap import dedent
 from threading import Timer
+from types import SimpleNamespace
 
 import pytest
 
@@ -254,6 +255,60 @@ def test_placement_mixed_selectors_keep_cached_siblings(tmp_path):
         "test_b.py::test_two",
         *paths[1:],
     ]
+
+
+def test_placement_checks_each_selector_path_once_per_report(
+    tmp_path, request, monkeypatch
+):
+    from pytest_burst.worker import _placement_reports
+
+    checked = []
+
+    class Target(type(tmp_path)):
+        def is_file(self):
+            checked.append(self.name)
+            return super().is_file()
+
+    a, b, c = [Target(tmp_path / f"{name}.py") for name in "abc"]
+    for path in (a, b, c):
+        path.touch()
+    args = [
+        SimpleNamespace(path=path, parts=[] if path == c else [f"test_{i}"])
+        for i, path in enumerate([a, b, a, b, c, a, a])
+    ]
+    monkeypatch.setattr(request.session, "_initial_parts", args)
+    reports = _placement_reports(request.session)
+    assert checked == ["a.py", "b.py", "c.py", "a.py"]
+    assert [list(children) for children in reports[tmp_path]] == [[a, b], [c, a]]
+
+
+def test_placement_selectors_across_bare_file_and_directory(tmp_path):
+    write(
+        tmp_path / "test_a.py",
+        "def test_one(): pass\ndef test_two(): pass\ndef test_three(): pass",
+    )
+    for name in ("test_b.py", "test_c.py", "tree/sub/test_d.py"):
+        write(tmp_path / name, "def test_it(): pass")
+    # Repeated selectors share the initial report. The bare file refreshes
+    # it, so the last selector must add test_a.py back to the new report.
+    paths = [
+        "test_a.py::test_three",
+        "test_b.py::test_it",
+        "./test_a.py::test_one",
+        "test_c.py",
+        "test_a.py::test_two",
+        "tree",
+    ]
+    events, _ = run_worker(tmp_path, [INIT, placement_task(paths), SHUTDOWN])
+    assert [node for node, _ in events[1]["items"]] == [
+        paths[0],
+        paths[1],
+        "test_a.py::test_one",
+        "test_c.py::test_it",
+        paths[4],
+        "tree/sub/test_d.py::test_it",
+    ]
+    assert events[2]["exitstatus"] == 0
 
 
 @pytest.mark.parametrize("placement", [False, True])
