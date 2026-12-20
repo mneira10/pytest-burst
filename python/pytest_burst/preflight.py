@@ -597,11 +597,17 @@ def _target_reason(config: pytest.Config) -> str | None:
 
     paths: set[Path] = set()
     selectors: dict[Path, list[tuple[str, ...]]] = {}
+    by_filename: dict[str, list[tuple[str, ...]]] = {}
     directories = []
     names: dict[str, str | None] = {}
     for arg in config.args:  # Includes pytest's expansion of testpaths.
         arg.encode("utf-8")
         filename, separator, selector = arg.partition("::")
+        # Only an identical spelling with another nonempty selector can
+        # reuse the checked target. Aliases still go through path validation.
+        if selector and (group := by_filename.get(filename)) is not None:
+            group.append(_selector_parts(selector))
+            continue
         path = (
             modules[filename]
             if modules is not None
@@ -633,6 +639,7 @@ def _target_reason(config: pytest.Config) -> str | None:
             names[path.name] = None
         if separator:
             selectors[path] = [_selector_parts(selector)]
+            by_filename[filename] = selectors[path]
 
     if config.option.basetemp is not None and (
         reason := _basetemp_reason(config, paths)

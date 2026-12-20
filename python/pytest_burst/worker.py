@@ -55,12 +55,24 @@ def _placement_reports(session: pytest.Session) -> dict[Path, deque[_Children]]:
     # for recursive collection must still enumerate its contents normally.
     reports: dict[Path, deque[_Children]] = {}
     files: set[Path] = set()
+    planned = []
+    selectors: set[str] = set()
     for arg in args:
         path = getattr(arg, "path", None)
         if not isinstance(path, Path) or not isinstance(
             getattr(arg, "parts", None), (list, tuple)
         ):
             return {}
+        # Between bare arguments, every selector for the same path adds
+        # exactly the same children to the same reports. Compare spellings
+        # even on Windows. Never change the arguments pytest will match.
+        if not arg.parts:
+            selectors.clear()
+        elif str(path) in selectors:
+            continue
+        else:
+            selectors.add(str(path))
+        planned.append(arg)
         if path.suffix == ".py" and path.is_file():
             files.add(path)
             reports.setdefault(path.parent, deque())
@@ -74,7 +86,7 @@ def _placement_reports(session: pytest.Session) -> dict[Path, deque[_Children]]:
     # and descents reuse the latest report, even across unrelated arguments.
     # For example, a.py b.py::test_x sub/c.py d.py needs two reports here:
     # [a.py, b.py, sub] and [d.py]. Pytest still matches in argument order.
-    for arg in args:
+    for arg in planned:
         child = arg.path
         for parent in arg.path.parents:
             pending = reports.get(parent)
