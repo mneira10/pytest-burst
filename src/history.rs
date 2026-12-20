@@ -14,6 +14,8 @@ use std::time::Duration;
 use burst_discovery::Candidate;
 use serde::{Deserialize, Serialize};
 
+pub mod loadfile;
+
 const VERSION: u8 = 1;
 const MAX_ENTRIES: usize = 4096;
 const MAX_BYTES: u64 = 192 * 1024;
@@ -38,18 +40,22 @@ pub struct History {
 
 pub struct Pending(Receiver<History>);
 
+fn cache() -> Option<(PathBuf, String)> {
+    Some((
+        env::var_os("_PYTEST_BURST_HISTORY_DIR")?.into(),
+        env::var("_PYTEST_BURST_HISTORY_SCOPE").ok()?,
+    ))
+}
+
 /// Overlap the bounded read with discovery and worker launch. When disabled
 /// or unable to start the reader, dropping the sender gives an immediate miss.
 pub fn prefetch() -> Pending {
     let (tx, rx) = mpsc::channel();
-    if let (Some(directory), Ok(scope)) = (
-        env::var_os("_PYTEST_BURST_HISTORY_DIR"),
-        env::var("_PYTEST_BURST_HISTORY_SCOPE"),
-    ) {
+    if let Some((directory, scope)) = cache() {
         let _ = thread::Builder::new()
             .name("history".into())
             .spawn(move || {
-                let _ = tx.send(History::load(directory.into(), scope));
+                let _ = tx.send(History::load(directory, scope));
             });
     }
     Pending(rx)
@@ -114,24 +120,24 @@ impl History {
     }
 }
 
-fn read(path: &Path) -> Vec<(u64, u64)> {
-    fn load(path: &Path) -> Option<Snapshot> {
-        let meta = fs::symlink_metadata(path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_BYTES {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        File::open(path)
-            .ok()?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return None;
-        }
-        serde_json::from_slice(&bytes).ok()
+fn bounded_read(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
     }
-    let Some(snapshot) = load(path) else {
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn read(path: &Path) -> Vec<(u64, u64)> {
+    let Some(snapshot) = bounded_read(path, MAX_BYTES)
+        .and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).ok())
+    else {
         return Vec::new();
     };
     let mut seen = HashSet::new();
@@ -148,7 +154,27 @@ fn read(path: &Path) -> Vec<(u64, u64)> {
 }
 
 fn publish(directory: &Path, updates: Vec<(u64, u64)>) -> io::Result<()> {
-    let path = directory.join(FILE);
+    replace(directory, FILE, |path| {
+        let mut seen = HashSet::new();
+        let entries = updates
+            .into_iter()
+            .chain(read(path))
+            .filter(|&(key, _)| seen.insert(key))
+            .take(MAX_ENTRIES)
+            .collect();
+        serde_json::to_vec(&Snapshot {
+            version: VERSION,
+            entries,
+        })
+    })
+}
+
+fn replace(
+    directory: &Path,
+    name: &str,
+    encode: impl FnOnce(&Path) -> serde_json::Result<Vec<u8>>,
+) -> io::Result<()> {
+    let path = directory.join(name);
     let lock_path = directory.join(LOCK);
     if !fs::symlink_metadata(directory)?.is_dir()
         || [&path, &lock_path]
@@ -168,17 +194,7 @@ fn publish(directory: &Path, updates: Vec<(u64, u64)>) -> io::Result<()> {
     if lock.try_lock().is_err() {
         return Ok(());
     }
-    let mut seen = HashSet::new();
-    let entries = updates
-        .into_iter()
-        .chain(read(&path))
-        .filter(|&(key, _)| seen.insert(key))
-        .take(MAX_ENTRIES)
-        .collect();
-    let bytes = serde_json::to_vec(&Snapshot {
-        version: VERSION,
-        entries,
-    })?;
+    let bytes = encode(&path)?;
     // Create exclusively so a pre-existing link cannot redirect the write.
     let temp = directory.join(format!("durations.{}.tmp", std::process::id()));
     let mut file = File::create_new(&temp)?;
