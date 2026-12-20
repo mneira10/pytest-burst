@@ -179,11 +179,16 @@ hooks and conftests workers might miss at startup keep the run serial.
   A missing node exits with code 4. Burst reports the same collection
   diagnostic only once across workers.
 - With multiple workers, Rust starts with the largest units by item count
-  and keeps collection order within each unit. Each worker reserves up to
-  one more unit so pytest sees the actual next item for teardown. If all
-  units fit in these slots, Burst pairs larger reservations with smaller
-  active units when that lowers the maximum item count assigned to any
-  worker. Test and fixture durations can still vary.
+  and keeps collection order within each unit. When all units fit in two
+  slots per worker, it prefers pairing larger reservations with smaller
+  active units if that lowers the peak item count.
+- Only the last test of a unit needs the next unit for fixture teardown.
+  When work is still available, workers running eight or more items wait
+  until just before that test to reserve another unit. A shorter unit
+  with more than one item also waits if the remaining choices could all be
+  taken by workers waiting to reserve. Until then, a faster worker may take
+  the next unit. Once given to pytest, the next item is fixed, even if the
+  last test is slow.
 - Idle workers can steal only entire unclaimed units. Set
   `PYTEST_BURST_TRACE=1` to see assignments and steals, identified by the
   first node ID in a unit.
@@ -208,5 +213,14 @@ No tests may run during this task. Each subsequent `run_placement` has a
 new task ID, a list of collection indices and an optional `next_index`
 for fixture teardown. Only the listed indices may run. The coordinator
 checks the worker's `collected` acknowledgement against that unit and the
-runtime reconciles the normal report sequence through `done`. The streaming
-`run` command is unchanged.
+runtime reconciles the normal report sequence through `done`.
+
+`run_placement_deferred` assigns the same whole unit without a `next_index`.
+After all but its last item, the worker sends a `checkpoint` with the task
+ID and completed count. The runtime verifies all preceding reports through
+teardown. The coordinator immediately replies with `placement_lookahead`,
+the same task ID and a reserved `next_index` or null. This internal exchange
+neither permits a batch transfer nor authorizes running another unit.
+Cancellation can send `shutdown` instead, in which case the worker exits
+without running the last item or sending `done`. The streaming `run`
+command is unchanged.

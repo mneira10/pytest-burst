@@ -1,6 +1,7 @@
 """Placement oracles shared by installed Burst entry points and real xdist."""
 
 import re
+import xml.etree.ElementTree as ET
 from collections import Counter
 from importlib.metadata import version
 
@@ -322,6 +323,134 @@ def test_uneven_files_reserve_the_actual_next_item_for_teardown(tmp_path):
         worker = owner(result, *group)
         trace = rf"burst: {worker} took task \d+: {re.escape(group[0])}"
         assert re.search(trace, result.output)
+
+
+def test_slow_unit_leaves_lookahead_available_until_last_protocol(tmp_path):
+    # The busy worker stays in its first call until its peer has taken all
+    # three other files. Eager reservation would strand one of them.
+    files = {
+        "conftest.py": """
+            import pytest
+            from probe import record
+
+            @pytest.fixture(scope="session", autouse=True)
+            def observe(request):
+                class Observer:
+                    def pytest_runtest_teardown(self, nextitem):
+                        record(request, "next=" + (nextitem.nodeid if nextitem else "end"))
+
+                request.config.pluginmanager.register(Observer())
+                record(request, "open")
+                yield
+                record(request, "close")
+        """,
+    }
+    groups = []
+    for i in range(4):
+        name = f"test_{i}.py"
+        files[name] = f"""
+            from pathlib import Path
+            import pytest
+            from probe import record, wait_for
+
+            @pytest.mark.parametrize("n", range(8))
+            def test_case(request, n):
+                record(request)
+                if {i} == 0 and n == 0:
+                    wait_for(lambda: len(list(Path().glob("*.done"))) == 3, "reserved too soon")
+                if n == 7:
+                    Path("{i}.done").touch()
+        """
+        groups.append([f"{name}::test_case[{n}]" for n in range(8)])
+    result = run(tmp_path, "native", files, "--dist=loadfile")
+    result.check(0, [node for group in groups for node in group])
+    result.check_workers()
+    slow = owner(result, *groups[0])
+    fast = owner(result, *(node for group in groups[1:] for node in group))
+    assert slow != fast
+    for worker in (slow, fast):
+        events = [e for e in result.events if e.worker == worker]
+        calls = [e.nodeid for e in events if e.phase == "call"]
+        lifetime = [e.phase for e in events if e.phase in ("open", "close")]
+        assert lifetime == ["open", "close"]
+        assert [e.phase for e in events if e.phase.startswith("next=")] == [
+            f"next={node}" for node in calls[1:] + ["end"]
+        ]
+
+
+def test_deferred_lookahead_after_skips_and_failed_setup(tmp_path):
+    files = {
+        "test_skip.py": """
+            import pytest
+            @pytest.mark.skip(reason="no calls")
+            @pytest.mark.parametrize("n", range(9))
+            def test_skip(n): assert False
+        """,
+        "test_error.py": """
+            import pytest
+            from probe import record
+
+            @pytest.fixture
+            def resource(n):
+                if n == 6:
+                    raise RuntimeError("penultimate setup")
+                yield
+                if n == 7:
+                    raise RuntimeError("final teardown")
+
+            @pytest.mark.parametrize("n", range(8))
+            def test_error(request, n, resource):
+                record(request)
+                if n == 5 and pytest.version_tuple >= (9,):
+                    with request.getfixturevalue("subtests").test(n=n):
+                        assert True
+        """,
+        "test_end.py": """
+            import pytest
+            @pytest.mark.skip(reason="also skipped")
+            def test_end(): assert False
+        """,
+    }
+    result = run(
+        tmp_path, "plugin", files, "--dist=loadfile", "--junitxml=out.xml", "-v", trace=True
+    )
+    expected = [f"test_error.py::test_error[{n}]" for n in range(8) if n != 6]
+    result.check(1, expected)
+    assert set(re.findall(r"burst: (gw\d+) took task", result.output)) == {"gw0", "gw1"}
+    assert len({e.worker for e in result.events}) == 1
+    if pytest.version_tuple >= (9,):
+        assert "1 subtests passed" in result.output
+    assert "penultimate setup" in result.output and "final teardown" in result.output
+    suite = ET.parse(tmp_path / "out.xml").find("testsuite")
+    assert suite.get("skipped") == "10"
+    assert suite.get("errors") == "2"
+    assert suite.get("failures") == "0"
+
+
+def test_crash_after_lookahead_never_starts_the_reservation(tmp_path):
+    source = """
+        import os
+        import pytest
+        from probe import record
+
+        @pytest.mark.parametrize("n", range(8))
+        def test_case(request, n):
+            record(request)
+            if n == 7:
+                os._exit(17)
+    """
+    files = {
+        "test_a.py": source,
+        "test_b.py": source,
+        "test_c.py": "from probe import record\ndef test_never(request): record(request)",
+    }
+    result = run(tmp_path, "native", files, "--dist=loadfile")
+    assert result.status == 3, result.output
+    calls = [e.nodeid for e in result.events]
+    assert any(node.endswith("test_case[7]") for node in calls)
+    assert "test_c.py::test_never" not in calls
+    assert len(calls) == len(set(calls))
+    assert "falling back" not in result.output
 
 
 @pytest.mark.parametrize("mode", MODES)

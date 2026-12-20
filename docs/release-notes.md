@@ -71,10 +71,11 @@ grouping.
   names and paths run serially. If workers resolve different targets or
   load different startup conftests, Burst stops before execution.
 
-When all [placement units](placement.md#execution-and-limits) fit in two
-slots per worker, Burst pairs larger reservations with smaller active units
-if that reduces the largest item count assigned to any worker. Individual
-tests and fixtures can still take different amounts of time.
+Workers running larger [placement units](placement.md#execution-and-limits)
+reserve their next unit just before the last test. Faster workers can take
+unclaimed work until then. When all units fit in two slots per worker, Burst
+prefers pairing larger reservations with smaller active units if that
+reduces the largest item count assigned to any worker.
 
 ### Project configuration
 

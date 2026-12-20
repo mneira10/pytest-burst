@@ -38,7 +38,7 @@ def write(path, source):
     path.write_text(dedent(source), encoding="utf-8")
 
 
-def run_worker(directory, commands, *, fatal=False):
+def run_worker(directory, commands, *, fatal=False, cancelled_at=None):
     result = subprocess.run(
         WORKER,
         cwd=directory,
@@ -57,7 +57,18 @@ def run_worker(directory, commands, *, fatal=False):
     else:
         assert result.returncode == 0, result.stderr
         assert events[0] == {"type": "ready"}
-        if len(commands) > 2:
+        if cancelled_at is not None:
+            task_id, completed = cancelled_at
+            assert commands[-1] == SHUTDOWN
+            assert events[-1] == {
+                "type": "checkpoint",
+                "task_id": task_id,
+                "completed": completed,
+            }
+            assert not any(
+                e["type"] == "done" and e["task_id"] == task_id for e in events
+            )
+        elif len(commands) > 2:
             assert events[-1]["type"] == "done"
     return events, result.stderr
 
@@ -874,3 +885,48 @@ def test_invalid_protocol_fails_closed(tmp_path, commands):
     run_worker(tmp_path, commands, fatal=True)
     runs = tmp_path / "runs"
     assert not runs.exists() or runs.read_text() == "x"
+
+
+@pytest.mark.parametrize(
+    "fault", ["shutdown", "disconnect", "stale", "used", "duplicate", "changed"]
+)
+def test_placement_checkpoint_requires_the_exact_reply_and_next_unit(tmp_path, fault):
+    write(
+        tmp_path / "test_items.py",
+        """
+        import pytest
+        @pytest.fixture(scope="session", autouse=True)
+        def resource():
+            yield
+            with open("runs", "a") as f:
+                f.write("closed")
+
+        @pytest.mark.parametrize("i", range(4))
+        def test_item(i):
+            with open("runs", "a") as f:
+                f.write(str(i))
+        """,
+    )
+    commands = [
+        INIT,
+        placement_task(["test_items.py"]),
+        {"type": "run_placement_deferred", "task_id": 2, "indices": [0, 1]},
+    ]
+    reply = {"type": "placement_lookahead", "task_id": 2, "next_index": 2}
+    if fault == "shutdown":
+        run_worker(tmp_path, [*commands, SHUTDOWN], cancelled_at=(2, 1))
+    else:
+        replies = {
+            "disconnect": [],
+            "stale": [dict(reply, task_id=1)],
+            "used": [dict(reply, next_index=1)],
+            "duplicate": [reply, reply],
+            "changed": [
+                reply,
+                dict(type="run_placement", task_id=3, indices=[3], next_index=None),
+            ],
+        }
+        events, _ = run_worker(tmp_path, commands + replies[fault], fatal=True)
+        assert {"type": "checkpoint", "task_id": 2, "completed": 1} in events
+    expected = "01" if fault in {"duplicate", "changed"} else "0"
+    assert (tmp_path / "runs").read_text() == expected + "closed"

@@ -66,6 +66,14 @@ pub enum WorkerCommand {
         indices: Vec<usize>,
         next_index: Option<usize>,
     },
+    RunPlacementDeferred {
+        task_id: u64,
+        indices: Vec<usize>,
+    },
+    PlacementLookahead {
+        task_id: u64,
+        next_index: Option<usize>,
+    },
     Run {
         task_id: u64,
         path: String,

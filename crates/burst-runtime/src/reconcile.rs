@@ -11,11 +11,13 @@ pub(crate) struct Task {
     phase: Phase,
     selection: Option<Selection>,
     last_checkpoint: Option<usize>,
+    needs_lookahead: bool,
 }
 
 enum Phase {
     Collecting,
     CollectingPlacement { doctest_modules: bool },
+    AwaitingLookahead,
     Preparing,
     Prepared,
     Releasing,
@@ -31,6 +33,7 @@ impl Task {
             phase: Phase::Collecting,
             selection: None,
             last_checkpoint: None,
+            needs_lookahead: false,
         }
     }
 
@@ -39,6 +42,22 @@ impl Task {
             last_checkpoint: Some(0),
             ..Self::new(id)
         }
+    }
+
+    pub fn deferred_placement(id: u64) -> Self {
+        Self {
+            needs_lookahead: true,
+            ..Self::new(id)
+        }
+    }
+
+    pub fn resolve_lookahead(&mut self) -> Result<(), &'static str> {
+        if !matches!(self.phase, Phase::AwaitingLookahead) {
+            return Err("unexpected placement lookahead");
+        }
+        self.needs_lookahead = false;
+        self.phase = Phase::Running;
+        Ok(())
     }
 
     pub fn placement(id: u64, doctest_modules: bool) -> Self {
@@ -56,7 +75,10 @@ impl Task {
     }
 
     pub fn paused(&self) -> bool {
-        matches!(self.phase, Phase::Prepared | Phase::Released)
+        matches!(
+            self.phase,
+            Phase::Prepared | Phase::Released | Phase::AwaitingLookahead
+        )
     }
 
     pub fn checkpoint(&self) -> Option<&[String]> {
@@ -95,7 +117,7 @@ impl Task {
     }
 
     pub fn start(&mut self, nodeids: &[String]) -> Result<(), &'static str> {
-        if !self.paused() {
+        if !matches!(self.phase, Phase::Prepared | Phase::Released) {
             return Err("cannot start batch in this phase");
         }
         if let Some(selection) = &self.selection {
@@ -146,6 +168,17 @@ impl Task {
             }
             (Phase::Running, event) => {
                 let selection = self.selection.as_mut().ok_or("missing active selection")?;
+                // A placement checkpoint cannot release any part of this unit.
+                // Require it at a complete item boundary, even after a skip.
+                if self.needs_lookahead && selection.index + 1 == selection.nodeids.len() {
+                    if !matches!(event, WorkerEvent::Checkpoint { completed, .. }
+                        if *completed == selection.index && selection.expected == "setup")
+                    {
+                        return Err("expected placement checkpoint before final item".into());
+                    }
+                    self.phase = Phase::AwaitingLookahead;
+                    return Ok(());
+                }
                 match event {
                     WorkerEvent::Checkpoint { completed, .. } => {
                         if self.last_checkpoint.is_none_or(|last| last >= *completed)
@@ -410,6 +443,43 @@ mod tests {
             task_id: 7,
             completed,
         }
+    }
+
+    #[test]
+    fn placement_checkpoint_requires_complete_reports_and_only_accepts_lookahead() {
+        let mut task = Task::deferred_placement(7);
+        task.accept(&WorkerEvent::Collected {
+            task_id: 7,
+            nodeids: vec!["first".into(), "last".into()],
+        })
+        .unwrap();
+        assert!(task.resolve_lookahead().is_err());
+        task.accept(&report("first", "setup", "failed")).unwrap();
+        assert!(task.accept(&checkpoint(1)).is_err()); // Missing teardown.
+        task.accept(&report("first", "teardown", "passed")).unwrap();
+        let setup = report("last", "setup", "skipped");
+        assert!(task.accept(&setup).is_err());
+        assert!(task.accept(&checkpoint(0)).is_err());
+        task.accept(&checkpoint(1)).unwrap();
+        assert!(task.paused());
+        assert!(task.checkpoint().is_none());
+        assert!(task.release(&["last".into()]).is_err());
+        assert!(task.resume(1).is_err());
+        assert!(task.start(&["last".into()]).is_err());
+        assert!(task.accept(&setup).is_err());
+        assert!(task.accept(&checkpoint(1)).is_err());
+        task.resolve_lookahead().unwrap();
+        assert!(task.resolve_lookahead().is_err());
+        assert!(task.accept(&checkpoint(1)).is_err());
+        task.accept(&setup).unwrap();
+        task.accept(&report("last", "teardown", "passed")).unwrap();
+        let done = |exitstatus| WorkerEvent::Done {
+            task_id: 7,
+            exitstatus,
+            can_receive: None,
+        };
+        assert!(task.accept(&done(0)).is_err());
+        task.accept(&done(1)).unwrap();
     }
 
     #[test]
