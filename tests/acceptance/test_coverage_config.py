@@ -135,11 +135,15 @@ def test_installed_package_with_tox_config(
     with closing(CoverageData(basename=str(tmp_path / ".coverage"))) as data:
         data.read()
         assert not data.has_arcs()
-        assert set(map(Path, data.measured_files())) == {
-            package / "__init__.py",
-            package / "sample.py",
+        # Windows site paths can spell Lib as lib. Query coverage.py using
+        # its exact database keys, then compare paths with filesystem semantics.
+        names = data.measured_files()
+        assert len(names) == 2
+        measured = {Path(name): set(data.lines(name)) for name in names}
+        assert measured == {
+            package / "__init__.py": {1},
+            package / "sample.py": {1, 2, 3},
         }
-        assert 2 in data.lines(str(package / "sample.py"))
 
 
 @pytest.mark.parametrize("runner", [SERIAL, XDIST, *BURST])
