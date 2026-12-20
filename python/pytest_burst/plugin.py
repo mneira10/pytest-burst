@@ -57,6 +57,12 @@ def pytest_load_initial_conftests(
     )
     group.addoption("--maxprocesses", type=int, help="Cap the number of workers")
     group.addoption(
+        "--burst-auto-files",
+        action="store_true",
+        help="Limit -n auto to explicit files with --dist=loadfile "
+        "(requires worker-independent collection)",
+    )
+    group.addoption(
         "--dist",
         choices=(
             "worksteal",
@@ -136,6 +142,53 @@ def _auto_workers() -> int:
     return os.cpu_count() or 1
 
 
+def _limit_to_files(config: pytest.Config, count: int) -> int:
+    """Bound loadfile units after preflight, without collecting in the controller."""
+    import stat
+
+    from ._plugins import WORKER_PLUGINS
+
+    manager = config.pluginmanager
+    if (
+        config.args_source != pytest.Config.ArgsSource.ARGS
+        or config.option.pyargs
+        or config.getoption("doctestmodules", default=False)
+        or any(manager.hasplugin(name) for name in WORKER_PLUGINS)
+        or any(manager.get_hookcallers(p) for p in manager._conftest_plugins)
+    ):
+        return count
+
+    # Only identical file spellings share a unit. Leave selectors (including
+    # parameter IDs containing "::") and their order entirely to pytest.
+    names = set()
+    for arg in config.args:
+        names.add(arg.partition("::")[0])
+        if len(names) >= count:
+            return count
+
+    identities = set()
+    try:
+        # The working directory itself can have a short name on Windows.
+        cwd = config.invocation_params.dir.resolve(strict=True)
+        for name in names:
+            path = cwd / name
+            spelling = name.replace(os.altsep, os.sep) if os.altsep else name
+            if (
+                path.suffix != ".py"
+                or path.name == "__init__.py"
+                or str(path.resolve(strict=True)) != os.path.join(cwd, spelling)
+            ):
+                return count
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                return count
+            identities.add((info.st_dev, info.st_ino))
+    except (OSError, RuntimeError):
+        return count
+    # Different spellings of the same file can yield different pytest paths.
+    return len(names) if names and len(identities) == len(names) else count
+
+
 def _uid(config: pytest.Config) -> str:
     return config.getoption("testrunuid", default=None) or uuid.uuid4().hex
 
@@ -209,6 +262,16 @@ def pytest_collection(session: pytest.Session) -> bool | None:
             f"for full collection ({reason})",
             file=sys.stderr,
         )
+    elif (
+        options.dist == "loadfile"
+        and options.burst_auto_files
+        and options.numprocesses == "auto"
+        and "PYTEST_XDIST_AUTO_NUM_WORKERS" not in os.environ
+        and count > 1
+    ):
+        # One worker cannot detect a manifest mismatch. Never do this
+        # implicitly, even for a single file or an automatic mode switch.
+        count = _limit_to_files(config, count)
 
     # Suppress collection only in the controller. Workers will report the
     # selected items incrementally during the runtest loop.

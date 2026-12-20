@@ -55,6 +55,40 @@ converts names to strings, removes duplicates, sorts and joins with `_`.
 A single mark named `db_east` therefore matches the pair `db` and `east`.
 Pytest's node IDs are preserved.
 
+## Automatic workers for explicit files
+
+If your tests and collection are independent of the worker count and worker
+identity, use `--burst-auto-files` with `--dist=loadfile` to avoid starting
+more workers than explicitly named Python files.
+
+```sh
+burst --dist=loadfile --burst-auto-files test_cart.py
+pytest -n auto --dist=loadfile --burst-auto-files test_cart.py::test_buy test_stock.py
+```
+
+In a project without collection hooks, other worker plugins or a worker
+override, the first command starts one Burst worker. The second starts at
+most two. Distinct node IDs with the same file spelling count once. Pytest
+still gets all arguments in order. Filters can leave some workers idle.
+The flag affects only controller planning. Keep it out of shared `addopts`
+when also running xdist, which can reject the unknown Burst option.
+
+The limit applies after `--maxprocesses` and only to CPU-based `-n auto`.
+Fixed counts, `-n 0` and `PYTEST_XDIST_AUTO_NUM_WORKERS` retain their usual
+behavior. Use `--maxprocesses` for a fixed ceiling. Directories, implicit
+`testpaths`, `--pyargs`, package initializers, aliases such as
+`./test_cart.py`, module doctests, project hooks and supported third-party
+worker plugins keep the usual count.
+The flag leaves other distribution modes and automatic switches to
+`loadfile` alone. Existing serial fallback rules still apply.
+
+Use the default when you need all workers to check each other's collection.
+For instance, parametrizing a test by `PYTEST_XDIST_WORKER` can produce
+different IDs on different workers. A single worker cannot detect that
+disagreement. Imports run on fewer workers and `PYTEST_XDIST_WORKER_COUNT`
+reflects the actual count. Burst cannot check these dependencies without
+running project code.
+
 ## Python packages and modules
 
 Use `burst --pyargs my_package` to select a regular top-level package or
