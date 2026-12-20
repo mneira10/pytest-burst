@@ -258,6 +258,19 @@ def test_bypass_worker(project, tmp_path, autoload):
     assert not (tmp_path / "request.json").exists()
 
 
+def test_controller_after_worker_import(project, tmp_path):
+    # The import-time role only controls preloading. Change it before
+    # dispatch in the parent, leaving the fake coordinator's worker alone.
+    (tmp_path / "conftest.py").write_text(
+        "import os\n"
+        "if 'PYTEST_XDIST_WORKER' not in os.environ:\n"
+        "    del os.environ['PYTEST_BURST_WORKER']\n"
+    )
+    write_test(tmp_path, "def test_worker(worker_id):\n    assert worker_id == 'gw1'")
+    check(project("-n2", PYTEST_BURST_WORKER="1"))
+    assert request_data(tmp_path)["workers"] == 2
+
+
 @pytest.mark.parametrize(
     "args", [("-n-1",), ("-n1", "--maxprocesses=0"), ("-n", "oops")]
 )

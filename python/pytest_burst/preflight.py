@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import glob
 import os
-import stat
 from collections.abc import Iterable
 from contextlib import AbstractContextManager, nullcontext
 from fnmatch import fnmatch
@@ -20,22 +19,13 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from _pytest.config import default_plugins
 from _pytest.main import pytest_ignore_collect
 from _pytest.python import path_matches_patterns
 from pluggy import HookCaller, HookImpl
 
+from ._collection_checks import _TRUSTED_MODULES, _is_link
 from ._plugins import WORKER_PLUGINS, plugin_reason
 
-# Use the default plugins of the running pytest (e.g. subtests in pytest 9).
-# Registration names can be chosen by any plugin, so check the implementation.
-_TRUSTED_MODULES = {
-    "pytest_burst.plugin",
-    "_pytest.config",
-    # Pytest's terminal reporter loads this on Windows outside default_plugins.
-    "_pytest.terminalprogress",
-    *(f"_pytest.{name}" for name in default_plugins),
-}
 _PER_TEST_HOOKS = {"pytest_generate_tests", "pytest_make_parametrize_id"}
 _VENV_MARKERS = ("pyvenv.cfg", os.path.join("conda-meta", "history"))
 _VENV_NAMES = tuple(marker.partition(os.sep)[0] for marker in _VENV_MARKERS)
@@ -257,17 +247,6 @@ def _unsupported_path(value: str) -> bool:
         bool(path.drive) != bool(path.root)
         or len(path.drive) > 2  # UNC and device prefixes
         or not value.isascii()  # normcase can use Windows-specific case mappings
-    )
-
-
-def _is_link(path: Path | os.DirEntry[str]) -> bool:
-    # Directory junctions can also create cycles on Windows.
-    return path.is_symlink() or (
-        os.name == "nt"
-        and bool(
-            path.stat(follow_symlinks=False).st_file_attributes
-            & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        )
     )
 
 
