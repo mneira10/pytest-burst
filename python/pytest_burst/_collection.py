@@ -27,6 +27,61 @@ _METHODS = {
 _FIELDS = {"fixturenames", "keywords", "name", "nodeid", "originalname", "path"}
 
 
+def _guarded_marker_args(body: list[ast.stmt]) -> set[ast.AST]:
+    # Match the entire loop so neither the item nor the marker can be rebound.
+    # Only these two reads may escape the normal attribute check below.
+    match body:
+        case [
+            ast.For(
+                ast.Name(item),
+                ast.Name("items"),
+                [
+                    ast.Assign([ast.Name(marker)], lookup),
+                    ast.If(
+                        ast.BoolOp(ast.And(), [ast.Name(present), condition]),
+                        [ast.Expr(action)],
+                        [],
+                    ),
+                ],
+                [],
+            )
+        ] if present == marker and len({"items", item, marker}) == 3:
+            pass
+        case _:
+            return set()
+    match lookup, action:
+        case (
+            ast.Call(
+                ast.Attribute(ast.Name(source), "get_closest_marker"),
+                [ast.Constant(str())],
+                [],
+            ),
+            ast.Call(
+                ast.Attribute(ast.Name(target), "add_marker"),
+                [ast.Attribute(ast.Attribute(ast.Name("pytest"), "mark"), _)],
+                [],
+            ),
+        ) if source == target == item:
+            pass
+        case _:
+            return set()
+
+    # marker and (not marker.args or marker.args[0])
+    match condition:
+        case ast.BoolOp(
+            ast.Or(),
+            [
+                ast.UnaryOp(ast.Not(), ast.Attribute(ast.Name(empty), "args") as args),
+                ast.Subscript(
+                    ast.Attribute(ast.Name(first), "args") as values,
+                    ast.Constant(index),
+                ),
+            ],
+        ) if empty == first == marker and type(index) is int and index == 0:
+            return {args, values}
+    return set()
+
+
 def _selection_only(function: ast.FunctionDef, impl: HookImpl) -> bool:
     # Follow syntax only. Never resolve project attributes or invoke helpers.
     # Even a read of config.option can differ between controller and worker.
@@ -43,11 +98,11 @@ def _selection_only(function: ast.FunctionDef, impl: HookImpl) -> bool:
     if namespace.get("pytest") is pytest:
         names.add("pytest")
 
+    allowed = _guarded_marker_args(function.body)
     # ast.walk visits parents first. Allow config and its hook relay only
     # as part of the exact deselection call, never as arbitrary values.
-    notifications = set()
     for node in nodes:
-        if node in notifications:
+        if node in allowed:
             continue
         match node:
             case ast.Call(
@@ -56,7 +111,7 @@ def _selection_only(function: ast.FunctionDef, impl: HookImpl) -> bool:
                     "pytest_deselected",
                 ) as hook
             ) if "config" in impl.argnames:
-                notifications.update((config, relay, hook))
+                allowed.update((config, relay, hook))
             case ast.Call(func=ast.Name(name)) if name in _BUILTINS:
                 continue
             case ast.Call(func=ast.Attribute(attr=name)) if name in _METHODS:

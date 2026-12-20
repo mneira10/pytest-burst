@@ -105,6 +105,26 @@ calls, I/O in the hook, custom options and reads of worker state or
 `config.option` keep worksteal serial. So do other unsupported hooks and
 conftests that workers might miss at startup.
 
+Burst also recognizes a hook consisting of one loop that adds a mark based
+on the closest mark's positional arguments. With pytest-cov installed,
+this hook pauses coverage during a test's call when its closest `xfail`
+has no positional arguments or its first argument is truthy.
+
+```python
+import pytest
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        mark = item.get_closest_marker("xfail")
+        if mark and (not mark.args or mark.args[0]):
+            item.add_marker(pytest.mark.no_cover)
+```
+
+Use a literal marker name, the guard shown above and a bare mark on the
+same item. Pytest runs the hook as written. For instance, a nonempty string
+is truthy here even if pytest evaluates it as a false `xfail` condition.
+Other reads of marker arguments keep worksteal serial.
+
 This syntax check cannot prove repeatability. Keep imports, item metadata
 and marks deterministic. An explicit placement mode still allows more
 complex `pytest_collection_modifyitems` hooks if all other checks pass.
