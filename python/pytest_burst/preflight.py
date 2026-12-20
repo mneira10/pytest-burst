@@ -73,6 +73,14 @@ def _project_hooks(config: pytest.Config, hook: HookCaller) -> list[HookImpl]:
     ]
 
 
+def _wraps(plugin: object, hook: HookCaller) -> bool:
+    # Inspect the registered implementation, including specname aliases.
+    return any(
+        impl.plugin is plugin and (impl.wrapper or impl.hookwrapper)
+        for impl in hook.get_hookimpls()
+    )
+
+
 def _project_ignores(config: pytest.Config) -> set[Path]:
     # Even an empty list can override an ancestor's exclusions.
     return {
@@ -80,14 +88,6 @@ def _project_ignores(config: pytest.Config) -> set[Path]:
         for module in config.pluginmanager._conftest_plugins
         if "collect_ignore" in vars(module)
     }
-
-
-def _wraps(plugin: object, hook: HookCaller) -> bool:
-    # Inspect the registered implementation, including specname aliases.
-    return any(
-        impl.plugin is plugin and (impl.wrapper or impl.hookwrapper)
-        for impl in hook.get_hookimpls()
-    )
 
 
 def _plugin_reason(config: pytest.Config) -> str | None:
