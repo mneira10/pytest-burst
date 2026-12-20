@@ -73,6 +73,14 @@ def _project_hooks(config: pytest.Config, hook: HookCaller) -> list[HookImpl]:
     ]
 
 
+def _wraps(plugin: object, hook: HookCaller) -> bool:
+    # Inspect the registered implementation, including specname aliases.
+    return any(
+        impl.plugin is plugin and (impl.wrapper or impl.hookwrapper)
+        for impl in hook.get_hookimpls()
+    )
+
+
 def _project_ignores(config: pytest.Config) -> set[Path]:
     # Even an empty list can override an ancestor's exclusions.
     return {
@@ -220,7 +228,15 @@ def _plugin_reason(config: pytest.Config) -> str | None:
             hook.name for hook in manager.get_hookcallers(plugin) or ()
         } == {"pytest_addoption", "pytest_cmdline_main"}:
             continue
-        return f"unknown pytest plugin {name} ({module})"
+        reason = f"unknown pytest plugin {name} ({module})"
+        if _wraps(plugin, config.hook.pytest_runtest_protocol) and _wraps(
+            plugin, config.hook.pytest_fixture_setup
+        ):
+            return (
+                f"{reason} wraps pytest_runtest_protocol and pytest_fixture_setup. "
+                "Use -n 0 to keep fixture setup and cleanup in one process"
+            )
+        return reason
     return None
 
 
