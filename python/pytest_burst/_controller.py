@@ -352,6 +352,7 @@ def run(session: pytest.Session, workers: int, uid: str) -> tuple[int, str | Non
 
         env["_PYTEST_BURST_PYARGS"] = config.stash[context]
     env.pop("_PYTEST_BURST_COVERAGE", None)
+    env.pop("_PYTEST_BURST_COVERAGE_CONTEXT", None)
     env.pop("_PYTEST_BURST_HYPOTHESIS", None)
     if config.pluginmanager.hasplugin("hypothesispytest"):
         env["_PYTEST_BURST_HYPOTHESIS"] = "1"
