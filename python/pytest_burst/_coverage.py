@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from . import _coverage_config
 from ._controller import ControllerError
 from ._plugins import identity_reason, worker_loading_reason
 
@@ -30,6 +31,7 @@ _ACTIVE_HOOKS = {
 }
 _SUPPORTED = {
     "cov_source",
+    "cov_config",
     "cov_branch",
     "cov_report",
     "cov_precision",
@@ -90,24 +92,11 @@ def active_reason(
     if (
         type(cov) is not coverage.Coverage
         or coverage.Coverage.current() is not cov
-        or cov.config.config_file is not None
         or any(key.startswith("COVERAGE_") for key in os.environ)
-        or cov.config.source != options["cov_source"]
-        or cov.config.branch != bool(options["cov_branch"])
+        or not _coverage_config.supported(config, plugin.cov_controller)
     ):
         return "pytest-cov configuration requires regular pytest"
-
-    # Restrict tracing to one project source tree. Unfiltered measurement
-    # would include the scheduler, bootstrap and possibly the test harness.
-    sources = options["cov_source"]
-    if len(sources) == 1 and isinstance(sources[0], str):
-        source = cwd / sources[0]
-        try:
-            if source.is_dir() and cwd in source.parents and source.resolve() == source:
-                return None
-        except (OSError, RuntimeError):
-            pass
-    return "pytest-cov requires one source directory below the working directory"
+    return None
 
 
 class CoverageRun(AbstractContextManager):
@@ -119,7 +108,12 @@ class CoverageRun(AbstractContextManager):
         self.cov = session.config.pluginmanager.getplugin("_cov").cov_controller.cov
         self.directory = TemporaryDirectory(prefix="pytest-burst-cov-")
         env["_PYTEST_BURST_COVERAGE"] = json.dumps(
-            [self.directory.name, self.cov.config.source, self.cov.config.branch]
+            [
+                self.directory.name,
+                self.cov.config.source,
+                self.cov.config.branch,
+                session.config.stash[_coverage_config.project],
+            ]
         )
 
     def finish(self, status: int) -> None:
@@ -162,7 +156,9 @@ def _combine(cov: Coverage, root: Path, workers: int) -> None:
                     combined.update(data)
             # The controller may have covered initial conftest imports only.
             if combined.measured_contexts():
-                cov.set_option("run:disable_warnings", ["no-data-collected"])
+                cov.set_option(
+                    "run:disable_warnings", ["no-data-collected", "module-not-imported"]
+                )
             cov.get_data().update(combined)
     except Exception as exc:
         raise ControllerError(
@@ -183,16 +179,27 @@ def start_worker(config: pytest.Config, settings: str) -> None:
     from pytest_cov.engine import CovController
     from pytest_cov.plugin import CovPlugin
 
-    directory, source, branch = json.loads(settings)
+    directory, source, branch, project = json.loads(settings)
     worker = config.workerinput["workerid"]
     controller = CovController(config.known_args_namespace, config, worker)
-    controller.cov = Coverage(
-        source=source,
-        branch=branch,
-        data_file=str(Path(directory) / worker),
-        config_file=False,
+    data_file = str(Path(directory) / worker)
+    cwd = config.invocation_params.dir
+    if project:
+        controller.cov = _coverage_config.worker_coverage(
+            cwd, project, source, branch, data_file
+        )
+    else:
+        controller.cov = Coverage(
+            source=source, branch=branch, data_file=data_file, config_file=False
+        )
+    controller.cov.set_option(
+        "run:disable_warnings", ["no-data-collected", "module-not-imported"]
     )
-    controller.cov.set_option("run:disable_warnings", ["no-data-collected"])
+    check = (
+        _coverage_config.check_after_start(cwd, project, controller.cov)
+        if project
+        else None
+    )
 
     class WorkerCoverage:
         # Keep the installed cov fixture and no_cover hook. The normal _cov
@@ -202,14 +209,23 @@ def start_worker(config: pytest.Config, settings: str) -> None:
         pytest_runtest_call = CovPlugin.pytest_runtest_call
 
         def pytest_configure(self, config):
-            config.option.cov_source = source
-            config.option.cov_branch = branch or None
+            if check:
+                check()
+                args = project["args"]
+                config.option.cov_source = args["source"] or [True]
+                config.option.cov_branch = args["branch"]
+                config.option.cov_config = args["config_file"]
+            else:
+                config.option.cov_source = source
+                config.option.cov_branch = branch or None
 
         @pytest.hookimpl(trylast=True)
         def pytest_sessionfinish(self):
             if Coverage.current() is not controller.cov:
                 raise RuntimeError("pytest-cov worker collector is no longer active")
             controller.pause()
+            if check:
+                check()
             controller.cov.save()
 
     manager.register(WorkerCoverage(), "_cov")

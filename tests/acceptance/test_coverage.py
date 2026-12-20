@@ -248,7 +248,28 @@ def test_incomplete_worker_data_is_fatal(tmp_path, damage):
         ("--cov=app --cov=app", {}),
         ("--cov=app --cov-context=test", {}),
         ("--cov=app --cov-report=html", {}),
-        ("--cov=app", {".coveragerc": "[run]\nbranch = True"}),
+        ("--cov=app", {".coveragerc": "[run]\nrelative_files = True"}),
+        ("--cov=app", {".coveragerc": "[run]\nparallel = True"}),
+        ("--cov=app", {".coveragerc": "[run]\ndata_file = .custom"}),
+        ("--cov=app", {".coveragerc": "[run]\ncontext = local"}),
+        ("--cov=app", {".coveragerc": "[run]\ndynamic_context = test_function"}),
+        ("--cov=app", {".coveragerc": "[run]\ncore = ctrace"}),
+        ("--cov=app", {".coveragerc": "[run]\nomit = $PYTEST_XDIST_WORKER"}),
+        ("--cov=app", {".coveragerc": "[paths]\nsource = app, */app"}),
+        ("--cov", {".coveragerc": "[run]\nsource = app, ."}),
+        ("--cov", {".coveragerc": "[run]\nsource = app, app"}),
+        ("--cov", {".coveragerc": "[run]\nsource = app, missing_package"}),
+        ("--cov --cov=app", {".coveragerc": "[run]\nsource = app"}),
+        (
+            "--cov=app",
+            {
+                ".coveragerc": "[run]\nbranch = True",
+                "conftest.py": """
+                    from pathlib import Path
+                    Path(".coveragerc").write_text("[run]\\nbranch = False")
+                """,
+            },
+        ),
         ("--cov=app", {"coverage.py": "raise AssertionError('worker-only shadow')"}),
         (
             "--cov=app",
