@@ -47,27 +47,73 @@ The stage job checks the complete file set, version, metadata, license,
 package contents, plugin, executable, wheel tags and RECORD hashes before
 generating SHA-256 checksums.
 
-## Before enabling PyPI
+## Check GitHub before tagging
 
-- Restrict creation, changes and deletion of `v*` tags to release maintainers
-  with an active GitHub tag ruleset. The workflow checks
-  [ref protection](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context).
-- Pre-create the [GitHub environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
-  `pypi`. Allow deployments only from selected tags matching `v*`. Require
-  independent reviewers, prevent self-review and disable administrator
-  bypass. These are repository settings. The YAML alone cannot require
-  human review. Keep publishing disabled until they are in effect.
-- Confirm ownership or availability of `pytest-burst`. Configure a GitHub
-  Actions [pending publisher for the first upload](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-  or [add a publisher to the existing project](https://docs.pypi.org/trusted-publishers/adding-a-publisher/).
-  Use owner `mneira10`, repository `pytest-burst`, workflow filename
-  `release.yml` and environment `pypi`. Only the publish job has
+Keep publishing disabled until both the GitHub and PyPI checks pass. The
+workflow checks [ref protection](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context).
+The repository settings determine who can create the tag and approve the job.
+The [local check](../tools/check_publish_guards.py) supports this setup for
+`mneira10/pytest-burst` with the owner tagging and dispatching the release.
+
+1. Agree on a second maintainer who will review the candidate. Verify their
+   exact GitHub login and [collaborator access](https://docs.github.com/en/rest/collaborators/collaborators#list-repository-collaborators).
+   A pending invitation is insufficient. Get explicit authorization before
+   granting access. On a [personal repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/permission-levels-for-a-personal-account-repository),
+   collaborators also have write access.
+2. In **Settings → Rules → Rulesets**, use one active repository tag
+   [ruleset](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset).
+   Include only `v*` (`refs/tags/v*` in the API), with no exclusions.
+   Restrict creations, updates and deletions. The sole bypass actor must be
+   the individual user `mneira10` in `always` mode. Roles, apps, teams and
+   exemptions are unsupported.
+3. In **Settings → Environments**, pre-create
+   [`pypi`](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+   Set the second maintainer as the sole **Required reviewer**, enable
+   **Prevent self-review** and disable **Allow administrators to bypass
+   configured protection rules**. Under **Selected branches and tags**, add
+   exactly one [deployment policy](https://docs.github.com/en/rest/deployments/branch-policies#list-deployment-branch-policies)
+   of type **Tag** with pattern `v*`. Allow no branches. GitHub needs only
+   one approval from the reviewer list.
+
+Immediately before tagging, use Python 3.10+ and an authenticated
+[`gh`](https://cli.github.com/manual/gh_api) with `--paginate --slurp` support.
+Replace `LOGIN` with the agreed reviewer's login.
+
+```sh
+python3 tools/check_publish_guards.py --reviewer LOGIN
+```
+
+The command only sends GET requests to GitHub. It compares user IDs as well
+as logins. Omit `--reviewer` to diagnose gaps before choosing a reviewer.
+That run always exits nonzero. On any failure, stop and resolve the reported
+gaps. GitHub can [hide bypass actors](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset)
+without ruleset write access. Missing fields (including administrator bypass
+or deployment policy type), inaccessible settings and other configurations
+such as layered tag rulesets or extra protection rules block the check.
+Review unsupported configurations before extending the check. Keep stronger
+protections in place. Ordinary CI tests synthetic responses only.
+
+## Verify PyPI manually
+
+The check does not contact PyPI. In the intended account on **pypi.org**,
+verify each of the following before authorizing a release.
+
+- For a first upload, check that `pytest-burst` is still available and the
+  account has a [pending publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+  for that project. A pending publisher does not reserve the name. For an
+  existing project, confirm ownership, check that the version is unused and
+  inspect the project's [publishing settings](https://docs.pypi.org/trusted-publishers/adding-a-publisher/).
+- Confirm the GitHub Actions Trusted Publisher specifies owner `mneira10`,
+  repository `pytest-burst`, workflow filename `release.yml` and environment
+  `pypi`. A blank environment would omit the review requirement from that
+  trust relationship. [Review all publishers](https://docs.pypi.org/trusted-publishers/security-model/)
+  for unintended access. Only the publish job has
   [OIDC token permission](https://docs.pypi.org/trusted-publishers/using-a-publisher/).
   No PyPI password or API token is needed.
 
 ## Publish only after release authorization
 
-A maintainer creates the protected version tag on the reviewed commit and
+The repository owner creates the protected version tag on the reviewed commit and
 manually dispatches the workflow on **that tag** with **Publish** checked.
 This builds a fresh candidate. While the job waits at `pypi`, a second
 maintainer must verify the tag, commit, CI, release notes and **this run's**
