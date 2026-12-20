@@ -46,6 +46,8 @@ _ALLOWED = {
     "skip_empty",
     "sort",
     "ignore_errors",
+    "html_dir",
+    "show_contexts",
     "xml_output",
     "xml_package_depth",
     "json_output",

@@ -16,6 +16,7 @@ import pytest
 
 from . import _coverage_config
 from ._controller import ControllerError
+from ._coverage_context import WorkerContexts, context_reason
 from ._plugins import identity_reason, worker_loading_reason
 
 if TYPE_CHECKING:
@@ -34,10 +35,12 @@ _SUPPORTED = {
     "cov_config",
     "cov_branch",
     "cov_report",
+    "cov_context",
     "cov_precision",
     "cov_fail_under",
     "no_cov_on_fail",
 }
+_REPORTS = {"term", "term-missing", "xml", "json", "html"}
 
 
 def active_reason(
@@ -57,7 +60,7 @@ def active_reason(
     if (
         options.keys() != defaults.keys()
         or any(options[k] != defaults[k] for k in defaults.keys() - _SUPPORTED)
-        or options["cov_report"].keys() - {"term", "term-missing", "xml", "json"}
+        or options["cov_report"].keys() - _REPORTS
     ):
         return "pytest-cov options require regular pytest"
 
@@ -72,6 +75,8 @@ def active_reason(
     ):
         return "pytest-cov needs a supported local coverage controller"
     if reason := worker_loading_reason(config, "pytest_cov"):
+        return reason
+    if reason := context_reason(config, module, plugin, options["cov_context"]):
         return reason
 
     # A pytest console script can load coverage.py before adding cwd to the
@@ -106,6 +111,8 @@ class CoverageRun(AbstractContextManager):
         self.session = session
         self.workers = workers
         self.cov = session.config.pluginmanager.getplugin("_cov").cov_controller.cov
+        if session.config.option.cov_context == "test":
+            env["_PYTEST_BURST_COVERAGE_CONTEXT"] = "test"
         self.directory = TemporaryDirectory(prefix="pytest-burst-cov-")
         env["_PYTEST_BURST_COVERAGE"] = json.dumps(
             [
@@ -200,6 +207,13 @@ def start_worker(config: pytest.Config, settings: str) -> None:
         if project
         else None
     )
+    context = os.environ.pop("_PYTEST_BURST_COVERAGE_CONTEXT", None)
+    contexts = None
+    if context is not None:
+        if context != "test":
+            raise RuntimeError("unsupported pytest-cov worker context")
+        contexts = WorkerContexts(controller)
+        manager.register(contexts)
 
     class WorkerCoverage:
         # Keep the installed cov fixture and no_cover hook. The normal _cov
@@ -218,11 +232,14 @@ def start_worker(config: pytest.Config, settings: str) -> None:
             else:
                 config.option.cov_source = source
                 config.option.cov_branch = branch or None
+            config.option.cov_context = context
 
         @pytest.hookimpl(trylast=True)
         def pytest_sessionfinish(self):
             if Coverage.current() is not controller.cov:
                 raise RuntimeError("pytest-cov worker collector is no longer active")
+            if contexts is not None:
+                contexts.verify(manager, module, controller)
             controller.pause()
             if check:
                 check()

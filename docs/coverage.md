@@ -13,9 +13,13 @@ Give `--cov` one existing source directory below the working directory, such
 as `app` or `src/mypackage`. Burst supports line or branch measurement, the
 `cov` fixture, the `no_cover` marker and fixture, and these reporting options.
 
-- The default terminal report, `term`, `term-missing`, `json` and `xml`, including
-  multiple reports and explicit output files.
+- The default terminal report, `term`, `term-missing`, `json`, `xml` and `html`,
+  including multiple reports and explicit destinations.
 - `--cov-precision`, `--cov-fail-under` and `--no-cov-on-fail`.
+- [Per-test contexts and HTML reports](coverage-context.md). Use
+  `--cov-context=test` with the installed pytest-cov context hooks and
+  coverage.py's `ctrace` or `pytrace` core. With `sysmon`, Burst leaves test
+  contexts to regular pytest. HTML reports work independently of contexts.
 
 ## Project configuration
 
@@ -60,14 +64,17 @@ literal, disjoint directories or a single package as described above.
 Explicit `--cov=SOURCE` and `--cov-branch` take precedence as in pytest-cov.
 Run-time omissions affect the saved data. Report filters, exclusions,
 precision, XML and JSON output settings and thresholds apply on the controller.
+For an HTML report with per-line attribution, set `directory` and
+`show_contexts = true` in `[tool.coverage.html]` and run with both
+`--cov-context=test` and `--cov-report=html`.
 
 Burst explains the fallback and runs regular pytest before assigning work
 for unsupported settings. These include unbounded `--cov`, `--cov=.`,
 repeated `--cov`, ambiguous imports, symlinked roots or config files, config
 files with `$VAR` or `${VAR}` substitutions, custom data files, parallel or
-relative file settings, path aliases, plugins, patches, custom tracers,
-contexts, `--cov-append`, `--cov-context`, HTML reports and `COVERAGE_*`
-environment settings.
+relative file settings, path aliases, plugins, patches, explicit tracer
+settings, coverage.py's own `context` and `dynamic_context` settings,
+`--cov-append`, LCOV reports and `COVERAGE_*` environment settings.
 
 ## Combining results
 

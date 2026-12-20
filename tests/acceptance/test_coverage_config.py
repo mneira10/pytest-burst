@@ -227,6 +227,84 @@ def test_configured_roots_and_report_threshold(tmp_path, runner):
         assert data.lines(str(tmp_path / "app/unmeasured.py")) is None
 
 
+@pytest.mark.parametrize("runner", BURST)
+def test_project_branches_with_html_and_test_contexts(tmp_path, runner):
+    from coverage import CoverageData, env
+
+    files = {
+        "settings.ini": """
+            [run]
+            source = app
+            branch = True
+            [html]
+            directory = by-test
+            show_contexts = True
+        """,
+        "app/__init__.py": "def choose(flag):\n    if flag:\n        return 1\n    return 2",
+    }
+    nodes = []
+    for side in ("left", "right"):
+        nodes.append(f"test_{side}.py::test_choose")
+        files[f"test_{side}.py"] = f"""
+            import os
+            from pathlib import Path
+            from probe import record, wait_for
+            from app import choose
+
+            def test_choose(request, cov):
+                record(request)
+                assert request.config.option.cov_context == "test"
+                assert request.config.option.cov_config == "settings.ini"
+                assert request.config.option.cov_source == [True]
+                assert request.config.option.cov_branch is None and cov.config.branch
+                if os.environ.get("PYTEST_BURST_WORKER"):
+                    worker = os.environ["PYTEST_XDIST_WORKER"]
+                    db = Path(cov.get_data().data_filename())
+                    assert db.parent.name.startswith("pytest-burst-cov-")
+                    assert db.name == worker
+                    assert not Path(".coverage").exists() and not Path("by-test").exists()
+                    Path(worker).touch()
+                    wait_for(lambda: Path("gw0").exists() and Path("gw1").exists(),
+                             "need two workers")
+                assert choose({side == "left"}) == {1 if side == "left" else 2}
+        """
+    result = run(
+        tmp_path,
+        runner,
+        files,
+        "--cov-config=settings.ini",
+        "--cov",
+        "--cov-context=test",
+        "--cov-report=html",
+        trace=True,
+    )
+    result.check(0, nodes)
+    assert result.output.count("Coverage HTML written to dir by-test") == 1
+    assert (tmp_path / "by-test/index.html").is_file()
+    if env.SYSMON_DEFAULT:
+        assert "sysmon is unsupported" in result.output
+        assert "burst: gw" not in result.output and all(
+            e.worker is None for e in result.events
+        )
+        return
+
+    result.check_workers()
+    assert "falling back" not in result.output
+    runs = [f"{node}|run" for node in nodes]
+    with closing(CoverageData(basename=str(tmp_path / ".coverage"))) as data:
+        data.read()
+        assert data.has_arcs()
+        contexts = data.contexts_by_lineno(str(tmp_path / "app/__init__.py"))
+        assert set(contexts[2]) == set(runs)
+        assert contexts[3] == [runs[0]]
+        assert contexts[4] == [runs[1]]
+    html = "".join(
+        path.read_text(encoding="utf-8")
+        for path in (tmp_path / "by-test").glob("*.html")
+    )
+    assert all(run_id in html for run_id in runs)
+
+
 @pytest.mark.parametrize("runner", [SERIAL, XDIST, *BURST])
 def test_cli_overrides_survive_an_ordinary_failure(tmp_path, runner):
     files = {

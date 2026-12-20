@@ -7,7 +7,7 @@ from importlib.metadata import entry_points, version
 
 import pytest
 
-from .project import run
+from .project import XDIST, run
 
 pytestmark = pytest.mark.skipif(
     not entry_points(group="pytest11", name="pytest_cov")
@@ -246,8 +246,8 @@ def test_incomplete_worker_data_is_fatal(tmp_path, damage):
         ("--cov", {}),
         ("--cov=app --cov-append", {}),
         ("--cov=app --cov=app", {}),
-        ("--cov=app --cov-context=test", {}),
-        ("--cov=app --cov-report=html", {}),
+        ("--cov=app --cov-context=test -p no:_cov_contexts", {}),
+        ("--cov=app --cov-report=html --cov-report=lcov", {}),
         ("--cov=app", {".coveragerc": "[run]\nrelative_files = True"}),
         ("--cov=app", {".coveragerc": "[run]\nparallel = True"}),
         ("--cov=app", {".coveragerc": "[run]\ndata_file = .custom"}),
@@ -321,3 +321,288 @@ def test_competing_worker_entry_point_falls_back_before_import(tmp_path):
     assert "burst: gw" not in result.output
     assert result.events[0].worker is None
     assert (tmp_path / "coverage.json").is_file()
+
+
+@pytest.mark.parametrize("runner", ["serial", XDIST, "plugin", "native"])
+def test_contexts_match_pytest_phases(tmp_path, runner):
+    from coverage import CoverageData, env
+
+    if env.SYSMON_DEFAULT:
+        pytest.skip("sysmon cannot reliably attribute repeated hits")
+    files = {
+        "pytest.ini": "[pytest]\naddopts = --cov=app --cov-context=test --cov-report=html:out",
+        "app/__init__.py": """\
+            def collected():
+                pass
+            def setup():
+                pass
+            def choose(flag):
+                if flag:
+                    return 1
+                return 2
+            def teardown():
+                pass
+            def ignored():
+                pass
+        """,
+    }
+    expected = []
+    # At least one streaming worker imports a new module after test teardown.
+    for name in ("a", "b", "c"):
+        path = f"test_{name}.py"
+        files[path] = """
+            import os
+            from pathlib import Path
+            import pytest
+            from pytest_cov.plugin import TestContextPlugin
+            from probe import record, wait_for
+            import app
+
+            app.collected()
+
+            @pytest.fixture
+            def resource(request, cov):
+                manager = request.config.pluginmanager
+                contexts = manager.getplugin("_cov_contexts")
+                assert type(contexts) is TestContextPlugin
+                assert contexts.cov_controller.cov is cov
+                assert request.config.option.cov_context == "test"
+                assert "_PYTEST_BURST_COVERAGE_CONTEXT" not in os.environ
+                app.setup()
+                yield
+                app.teardown()
+
+            @pytest.mark.parametrize("flag", [True, False], ids=["left", "right"])
+            def test_choose(request, resource, flag):
+                record(request)
+                if worker := os.environ.get("PYTEST_XDIST_WORKER"):
+                    Path(worker).touch()
+                    wait_for(lambda: Path("gw0").exists() and Path("gw1").exists(),
+                             "need different workers")
+                assert app.choose(flag) == (1 if flag else 2)
+
+            @pytest.mark.no_cover
+            def test_mark(request, resource):
+                record(request)
+                app.ignored()
+
+            def test_fixture(request, resource, no_cover):
+                record(request)
+                app.ignored()
+
+            def test_deselected():
+                assert False
+        """
+        for item in (
+            "test_choose[left]",
+            "test_choose[right]",
+            "test_mark",
+            "test_fixture",
+        ):
+            expected.append(f"{path}::{item}")
+
+    args = ["-k", "not deselected"]
+    if runner in ("serial", "xdist"):
+        args += ["-p", "pytest_cov"]
+    branch = runner in ("native", "xdist")
+    if branch:
+        args += ["--dist=loadfile", "--cov-branch", "--cov-fail-under=100"]
+    if runner == "native":
+        args += ["--disable-plugin-autoload", "-p", "pytest_cov"]
+    if runner == "plugin" and entry_points(group="pytest11", name="randomly"):
+        args.append("--randomly-dont-reorganize")
+    result = run(tmp_path, runner, files, *args)
+    result.check(1 if branch else 0, expected)
+    if runner != "serial":
+        result.check_workers()
+    assert "falling back" not in result.output
+    assert "switching from --dist=worksteal" not in result.output
+    assert result.output.count("Coverage failure") == int(branch)
+    assert result.output.count("Coverage HTML written to dir out") == 1
+    assert (tmp_path / "out/index.html").is_file()
+    source = str(tmp_path / "app/__init__.py")
+    with closing(CoverageData(basename=str(tmp_path / ".coverage"))) as data:
+        data.read()
+        assert data.has_arcs() == branch
+        contexts = data.contexts_by_lineno(source)
+        assert contexts[2] == [""]
+        assert set(contexts[4]) == {f"{node}|setup" for node in expected}
+        assert set(contexts[10]) == {f"{node}|teardown" for node in expected}
+        assert 12 not in contexts
+        for side, line in (("left", 7), ("right", 8)):
+            runs = {f"{node}|run" for node in expected if node.endswith(f"[{side}]")}
+            assert set(contexts[line]) == runs
+            if data.has_arcs():
+                for context in runs:
+                    data.set_query_context(context)
+                    assert {b for a, b in data.arcs(source) if a == 6} == {line}
+
+
+def test_unsupported_context_core_falls_back(tmp_path):
+    from coverage import env
+
+    if not env.SYSMON_DEFAULT:
+        pytest.skip("requires the default sysmon core")
+    files = {
+        "app/__init__.py": "def hit(): pass",
+        "test_once.py": """
+            import app
+            from probe import record
+            def test_once(request):
+                record(request)
+                app.hit()
+        """,
+    }
+    result = run(
+        tmp_path,
+        "plugin",
+        files,
+        "--cov=app",
+        "--cov-context=test",
+        "--cov-report=html",
+        trace=True,
+    )
+    result.check(0, ["test_once.py::test_once"])
+    assert result.events[0].worker is None
+    assert (
+        "falling back to regular pytest: pytest-cov --cov-context=test" in result.output
+    )
+    assert "sysmon" in result.output
+    assert "burst: gw" not in result.output
+    assert (tmp_path / "htmlcov/index.html").is_file()
+
+
+@pytest.mark.parametrize("failure", ["threshold", "test", "hidden"])
+def test_controller_html_on_failure(tmp_path, monkeypatch, failure):
+    from coverage import CoverageData
+
+    # An inherited private setting must neither activate contexts nor reach tests.
+    monkeypatch.setenv("_PYTEST_BURST_COVERAGE_CONTEXT", "test")
+    files = {
+        "app/__init__.py": "def hit():\n    pass\ndef missing():\n    pass",
+        "test_once.py": f"""
+            import atexit
+            import os
+            from pathlib import Path
+            import app
+            from probe import record
+
+            @atexit.register
+            def check_report():
+                if Path("htmlcov").exists():
+                    Path("early-html").touch()
+
+            def test_once(request):
+                record(request)
+                assert "_PYTEST_BURST_COVERAGE_CONTEXT" not in os.environ
+                assert request.config.option.cov_context is None
+                assert not request.config.pluginmanager.hasplugin("_cov_contexts")
+                app.hit()
+                assert {failure == "threshold"}
+        """,
+    }
+    options = ["--cov=app", "--cov-report=html", "--cov-report=term"]
+    if failure == "threshold":
+        options.append("--cov-fail-under=100")
+    if failure == "hidden":
+        options.append("--no-cov-on-fail")
+    result = run(tmp_path, "native", files, *options)
+    result.check(1, ["test_once.py::test_once"])
+    assert result.events[0].worker
+    assert not (tmp_path / "early-html").exists()
+    assert result.output.count("Coverage failure") == (failure == "threshold")
+    assert result.output.count("Coverage HTML written to dir htmlcov") == (
+        failure != "hidden"
+    )
+    if failure == "hidden":
+        assert not (tmp_path / "htmlcov").exists()
+    else:
+        assert "75%" in (tmp_path / "htmlcov/index.html").read_text(encoding="utf-8")
+    with closing(CoverageData(basename=str(tmp_path / ".coverage"))) as data:
+        data.read()
+        assert data.measured_contexts() == {""}
+        assert 2 in data.lines(str(tmp_path / "app/__init__.py"))
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "no_save", "no_hooks"])
+def test_contexts_need_complete_workers(tmp_path, damage):
+    from coverage import env
+
+    if env.SYSMON_DEFAULT:
+        pytest.skip("requires parallel test contexts")
+    files = {
+        "app/__init__.py": "def hit():\n    pass",
+        "test_once.py": f"""
+            import atexit
+            from pathlib import Path
+            import app
+            from probe import record
+
+            def test_once(request, cov):
+                record(request)
+                app.hit()
+                damage = {damage!r}
+                if damage == "no_hooks":
+                    request.config.pluginmanager.unregister(name="_cov_contexts")
+                elif damage == "no_save":
+                    cov.save = lambda: None
+                else:
+                    @atexit.register
+                    def damage_file():
+                        cov.get_data().close()
+                        path = Path(cov.config.data_file)
+                        if damage == "missing":
+                            path.unlink()
+                        else:
+                            path.write_bytes(b"bad data")
+        """,
+    }
+    result = run(
+        tmp_path,
+        "plugin",
+        files,
+        "--cov=app",
+        "--cov-context=test",
+        "--cov-report=html",
+        "--cov-fail-under=1",
+    )
+    result.check(3, ["test_once.py::test_once"])
+    assert result.events[0].worker
+    assert "pytest-cov" in result.output
+    assert "tests coverage" not in result.output
+    assert "Required test coverage" not in result.output
+    assert not (tmp_path / "htmlcov").exists()
+    assert not (tmp_path / ".coverage").exists()
+
+
+def test_changed_context_hook_falls_back_before_dispatch(tmp_path):
+    files = {
+        "app/__init__.py": "def hit(): pass",
+        "conftest.py": """
+            from pytest_cov.plugin import TestContextPlugin
+
+            def switch_context(self, item, when):
+                self.cov_controller.cov.switch_context("custom")
+
+            TestContextPlugin.switch_context = switch_context
+        """,
+        "test_once.py": """
+            import app
+            from probe import record
+            def test_once(request):
+                record(request)
+                app.hit()
+        """,
+    }
+    result = run(
+        tmp_path,
+        "plugin",
+        files,
+        "--cov=app",
+        "--cov-context=test",
+        trace=True,
+    )
+    result.check(0, ["test_once.py::test_once"])
+    assert result.events[0].worker is None
+    assert "requires the installed test context hooks" in result.output
+    assert "burst: gw" not in result.output
