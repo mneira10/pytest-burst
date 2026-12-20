@@ -28,8 +28,34 @@ python "$runner" list
 ```
 
 The tests use local fixtures. Neither listing nor reporting fetches projects.
-To opt in to an isolated smoke run, provide a new results directory, a
-project name, the wheel and `--fetch`.
+
+### Check a candidate machine offline
+
+Use the same interpreter, trusted wheel and CPU affinity you plan to use
+for the campaign. Substitute CPU IDs available on the machine.
+
+```bash
+taskset -c 0-3 python benchmarks/corpus/check_host.py --wheel target/corpus-wheel/*.whl
+```
+
+The check prints the wheel and manifest hashes. It runs Git and uv in
+the offline build sandbox, installs the wheel without dependencies into
+a disposable environment and checks the read-only measurement mounts,
+interpreter, launcher permissions, signals and timezone. It never fetches
+projects, imports the wheel or creates results. A failed sandbox probe
+exits nonzero. Python version differences, fewer than four allowed CPUs
+and a missing sandbox JRE produce warnings.
+
+This short check cannot establish sustained cooling, network access or
+project dependency availability. Monitor temperature and throttling
+separately during the run. A pause between invocations cannot cool the
+machine during a long test. Start a **fresh** campaign on a different
+host and keep any interrupted study intact.
+
+### Opt in to a run
+
+For an isolated smoke run, provide a new results directory, a project
+name, the wheel and `--fetch`.
 
 ```bash
 out=benchmarks/corpus/results
