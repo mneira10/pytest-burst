@@ -14,6 +14,8 @@ use crate::{outcome, send, Result, INTERRUPTED};
 
 type Manifest = Vec<(String, Option<String>)>;
 const POLL: Duration = Duration::from_millis(50);
+// Amortize a checkpoint round trip over at least this many protocols.
+const DEFER_LOOKAHEAD_AT: usize = 8;
 
 pub(super) fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
     let mut pool = WorkerPool::spawn(&request)?;
@@ -165,8 +167,16 @@ struct Execution<'a> {
     items: &'a Manifest,
     units: Vec<Vec<usize>>,
     scheduler: Scheduler,
+    unclaimed: usize,
+    pending_lookaheads: usize,
     lanes: Vec<Lane>,
     trace: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Lookahead {
+    Immediate(Option<usize>),
+    Deferred,
 }
 
 impl<'a> Execution<'a> {
@@ -179,10 +189,9 @@ impl<'a> Execution<'a> {
             units(items)
         };
         let mut scheduler = Scheduler::new(2 * workers)?;
-        // Round-robin admission pairs slot i with i + workers. When every
-        // unit fits in these slots, no later steal can rebalance the pairs.
-        // Pair the largest reservations with the smallest active units only
-        // if this strictly lowers the maximum item count on any worker.
+        // Round-robin admission pairs slot i with i + workers. Prefer
+        // pairing larger reservations with smaller active units if it
+        // strictly reduces the peak. Deferred claims can still be stolen.
         if workers < units.len() && units.len() <= 2 * workers {
             let (active, reserved) = units.split_at_mut(workers);
             let peak = active[0].len() + reserved[0].len();
@@ -209,6 +218,8 @@ impl<'a> Execution<'a> {
         }
         Ok(Self {
             items,
+            unclaimed: units.len().saturating_sub(workers),
+            pending_lookaheads: 0,
             units,
             scheduler,
             lanes,
@@ -216,15 +227,59 @@ impl<'a> Execution<'a> {
         })
     }
 
-    fn dispatch(&mut self, worker: usize, pool: &mut WorkerPool) -> Result<()> {
+    fn reserve(&mut self, worker: usize) -> Result<Option<usize>> {
+        if self.unclaimed == 0 {
+            return Ok(None);
+        }
         let workers = self.lanes.len();
         let lane = &mut self.lanes[worker];
-        let Some(Assignment { id, stolen_from }) = lane.reserved.take() else {
+        let next = self
+            .scheduler
+            .next(lane.other_slot(workers))?
+            .ok_or("missing unclaimed placement unit")?;
+        lane.reserved = Some(next);
+        self.unclaimed -= 1;
+        Ok(Some(self.units[next.id as usize][0]))
+    }
+
+    fn activate(&mut self, worker: usize) -> Result<Option<(Assignment, Lookahead)>> {
+        let Some(task) = self.lanes[worker].reserved.take() else {
+            return Ok(None);
+        };
+        let size = self.units[task.id as usize].len();
+        // A short unit can otherwise steal the last choice from a worker
+        // almost at its checkpoint (e.g. files of 9, 7, 7, 7 items).
+        let contested = self.unclaimed <= self.pending_lookaheads;
+        let lookahead =
+            if self.unclaimed > 0 && (size >= DEFER_LOOKAHEAD_AT || size > 1 && contested) {
+                self.pending_lookaheads += 1;
+                Lookahead::Deferred
+            } else {
+                Lookahead::Immediate(self.reserve(worker)?)
+            };
+        Ok(Some((task, lookahead)))
+    }
+
+    fn checkpoint(&mut self, worker: usize) -> Result<Option<usize>> {
+        self.pending_lookaheads -= 1;
+        self.reserve(worker)
+    }
+
+    fn finish(&mut self, worker: usize, id: u64) -> Result<()> {
+        let workers = self.lanes.len();
+        let lane = &mut self.lanes[worker];
+        self.scheduler
+            .finish(lane.slot, id, lane.started.elapsed())?;
+        lane.slot = lane.other_slot(workers);
+        Ok(())
+    }
+
+    fn dispatch(&mut self, worker: usize, pool: &mut WorkerPool) -> Result<()> {
+        let workers = self.lanes.len();
+        let Some((Assignment { id, stolen_from }, lookahead)) = self.activate(worker)? else {
             return Ok(());
         };
-        lane.reserved = self.scheduler.next(lane.other_slot(workers))?;
-        let next_index = lane.reserved.map(|next| self.units[next.id as usize][0]);
-        let indices = &self.units[id as usize];
+        let indices = self.units[id as usize].clone();
         if self.trace {
             let first = &self.items[indices[0]].0;
             let owner = worker_id(worker);
@@ -238,8 +293,11 @@ impl<'a> Execution<'a> {
                 _ => eprintln!("burst: {owner} took task {id}: {first}"),
             }
         }
-        lane.started = Instant::now();
-        pool.run_placement(worker, id, indices.clone(), next_index)?;
+        self.lanes[worker].started = Instant::now();
+        match lookahead {
+            Lookahead::Deferred => pool.run_placement_deferred(worker, id, indices)?,
+            Lookahead::Immediate(next) => pool.run_placement(worker, id, indices, next)?,
+        }
         Ok(())
     }
 
@@ -273,15 +331,22 @@ impl<'a> Execution<'a> {
                     }
                 }
                 WorkerEvent::Report { .. } => {}
+                WorkerEvent::Checkpoint { task_id, .. } => {
+                    if INTERRUPTED.load(Ordering::Relaxed) {
+                        return Ok(outcome::INTERRUPTED);
+                    }
+                    // Only the final protocol needs a cross-unit nextitem.
+                    // Commit this claim before replying, even on write failure.
+                    let next_index = self.checkpoint(worker)?;
+                    pool.placement_lookahead(worker, *task_id, next_index)?;
+                    continue;
+                }
                 WorkerEvent::Done {
                     task_id,
                     exitstatus,
                     ..
                 } => {
-                    let lane = &mut self.lanes[worker];
-                    self.scheduler
-                        .finish(lane.slot, *task_id, lane.started.elapsed())?;
-                    lane.slot = lane.other_slot(workers);
+                    self.finish(worker, *task_id)?;
                     status = outcome::combine(status, *exitstatus)?;
                 }
                 _ => return Err("unexpected event during placement execution".into()),
@@ -298,7 +363,7 @@ impl<'a> Execution<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{units, Execution, Manifest};
+    use super::{units, Execution, Lookahead::*, Manifest};
 
     #[test]
     fn preserves_occurrences_and_separates_unmarked_items_from_named_groups() {
@@ -312,18 +377,25 @@ mod tests {
         assert_eq!(units(&items), [vec![1, 4], vec![0], vec![2], vec![3]]);
     }
 
-    // Label the units a, b, ... and claim the same two slots as dispatch.
-    fn initial_claims(workers: usize, sizes: &[usize]) -> Vec<String> {
+    fn manifest(sizes: &[usize]) -> Manifest {
         let mut items = Manifest::new();
         for (name, &size) in ('a'..).zip(sizes) {
             items.extend((0..size).map(|i| (format!("{name}::{i}"), Some(name.to_string()))));
         }
+        items
+    }
+
+    // Resolve checkpoints in slot order to check preferred pairs before steals.
+    fn initial_claims(workers: usize, sizes: &[usize]) -> Vec<String> {
+        let items = manifest(sizes);
         let mut run = Execution::new(workers, &items).unwrap();
-        run.lanes
-            .iter()
-            .map(|lane| {
-                let next = run.scheduler.next(lane.other_slot(workers)).unwrap();
-                [lane.reserved, next]
+        (0..workers)
+            .map(|worker| {
+                let (task, lookahead) = run.activate(worker).unwrap().unwrap();
+                if lookahead == Deferred {
+                    run.checkpoint(worker).unwrap();
+                }
+                [Some(task), run.lanes[worker].reserved]
                     .into_iter()
                     .flatten()
                     .map(|task| {
@@ -334,6 +406,45 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn short_unit_cannot_reserve_past_a_pending_checkpoint() {
+        let items = manifest(&[9, 7, 7, 7]);
+        let mut run = Execution::new(2, &items).unwrap();
+        let (a, first) = run.activate(0).unwrap().unwrap();
+        let (b, second) = run.activate(1).unwrap().unwrap();
+        assert_eq!(first, Deferred);
+        assert_eq!(second, Immediate(Some(23)));
+
+        // After seven items, b advances to d, but cannot lock in c yet.
+        run.finish(1, b.id).unwrap();
+        let (d, next) = run.activate(1).unwrap().unwrap();
+        assert_eq!(next, Deferred);
+        // After eight items, a can still claim c, keeping a 16/14 split.
+        assert_eq!(run.checkpoint(0).unwrap(), Some(16));
+        run.finish(0, a.id).unwrap();
+        let (c, next) = run.activate(0).unwrap().unwrap();
+        assert_eq!(next, Immediate(None));
+        assert_eq!(run.checkpoint(1).unwrap(), None);
+        run.finish(1, d.id).unwrap();
+        run.finish(0, c.id).unwrap();
+        assert!(run.scheduler.is_complete());
+        assert_eq!(run.pending_lookaheads, 0);
+    }
+
+    #[test]
+    fn no_checkpoint_when_small_or_out_of_work() {
+        for sizes in [&[32][..], &[32, 32], &[4; 32]] {
+            let items = manifest(sizes);
+            let mut run = Execution::new(2, &items).unwrap();
+            for worker in 0..sizes.len().min(2) {
+                assert!(matches!(
+                    run.activate(worker).unwrap(),
+                    Some((_, Immediate(_)))
+                ));
+            }
+        }
     }
 
     #[test]

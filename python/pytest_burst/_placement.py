@@ -95,6 +95,13 @@ def _collect(
     return status
 
 
+def _lookahead(command: dict[str, Any], remaining: set[int]) -> int | None:
+    index = command["next_index"]
+    if index is not None and (type(index) is not int or index not in remaining):
+        raise ValueError("invalid placement lookahead")
+    return index
+
+
 def serve_placement(
     worker: Worker, session: pytest.Session, command: dict[str, Any]
 ) -> ExitCode:
@@ -110,8 +117,10 @@ def serve_placement(
             return status
         task_id = command.get("task_id")
         indices = command.get("indices")
+        deferred = command.get("type") == "run_placement_deferred"
         if (
-            command.get("type") != "run_placement"
+            (not deferred and command.get("type") != "run_placement")
+            or (deferred and "next_index" in command)
             or status not in (ExitCode.OK, ExitCode.TESTS_FAILED)
             or type(task_id) is not int
             or task_id in seen
@@ -125,11 +134,7 @@ def serve_placement(
             if type(index) is not int or index not in remaining:
                 raise ValueError(f"invalid or repeated placement index {index!r}")
             remaining.remove(index)
-        lookahead = command["next_index"]
-        if lookahead is not None and (
-            type(lookahead) is not int or lookahead not in remaining
-        ):
-            raise ValueError("invalid placement lookahead")
+        lookahead = None if deferred else _lookahead(command, remaining)
 
         worker.task_id = task_id
         worker.send(
@@ -137,6 +142,20 @@ def serve_placement(
         )
         failures = session.testsfailed
         for offset, index in enumerate(indices):
+            if deferred and offset + 1 == len(indices):
+                # Ask explicitly: the previous item may have skipped its call.
+                # The reply commits nextitem, never permission to execute it.
+                worker.send("checkpoint", task_id=task_id, completed=offset)
+                reply = worker.receive()
+                if reply.get("type") == "shutdown":
+                    return status
+                if (
+                    reply.get("type") != "placement_lookahead"
+                    or type(reply.get("task_id")) is not int
+                    or reply["task_id"] != task_id
+                ):
+                    raise ValueError("unexpected placement lookahead")
+                lookahead = _lookahead(reply, remaining)
             worker.item_index = offset
             # The next unit is reserved but has no authorization to run yet.
             # pytest can keep all common scopes alive across this boundary.

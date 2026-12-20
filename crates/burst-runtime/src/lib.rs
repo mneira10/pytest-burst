@@ -188,7 +188,7 @@ impl WorkerPool {
     }
 
     pub fn checkpoint(&mut self, index: usize, task_id: u64) -> Result<&[String], RuntimeError> {
-        self.batch_task(index, task_id)?
+        self.active_task(index, task_id)?
             .checkpoint()
             .ok_or_else(|| RuntimeError::new(Some(index), Some(task_id), "missing checkpoint"))
     }
@@ -199,7 +199,7 @@ impl WorkerPool {
         task_id: u64,
         completed: usize,
     ) -> Result<(), RuntimeError> {
-        self.batch_task(index, task_id)?
+        self.active_task(index, task_id)?
             .resume(completed)
             .map_err(|reason| RuntimeError::new(Some(index), Some(task_id), reason))?;
         self.send(index, WorkerCommand::ContinueBatch { task_id, completed })
@@ -264,6 +264,38 @@ impl WorkerPool {
         )
     }
 
+    /// Assign the whole unit, with a checkpoint just before its last item.
+    pub fn run_placement_deferred(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        indices: Vec<usize>,
+    ) -> Result<(), RuntimeError> {
+        self.reserve(index, Task::deferred_placement(task_id), None)?;
+        self.send(
+            index,
+            WorkerCommand::RunPlacementDeferred { task_id, indices },
+        )
+    }
+
+    pub fn placement_lookahead(
+        &mut self,
+        index: usize,
+        task_id: u64,
+        next_index: Option<usize>,
+    ) -> Result<(), RuntimeError> {
+        self.active_task(index, task_id)?
+            .resolve_lookahead()
+            .map_err(|reason| RuntimeError::new(Some(index), Some(task_id), reason))?;
+        self.send(
+            index,
+            WorkerCommand::PlacementLookahead {
+                task_id,
+                next_index,
+            },
+        )
+    }
+
     fn reserve(
         &mut self,
         index: usize,
@@ -303,7 +335,7 @@ impl WorkerPool {
         recipient: usize,
         nodeids: Vec<String>,
     ) -> Result<(), RuntimeError> {
-        self.batch_task(donor, task_id)?
+        self.active_task(donor, task_id)?
             .release(&nodeids)
             .map_err(|reason| RuntimeError::new(Some(donor), Some(task_id), reason))?;
         self.send(
@@ -323,13 +355,13 @@ impl WorkerPool {
         task_id: u64,
         nodeids: Vec<String>,
     ) -> Result<(), RuntimeError> {
-        self.batch_task(index, task_id)?
+        self.active_task(index, task_id)?
             .start(&nodeids)
             .map_err(|reason| RuntimeError::new(Some(index), Some(task_id), reason))?;
         self.send(index, WorkerCommand::StartBatch { task_id, nodeids })
     }
 
-    fn batch_task(&mut self, index: usize, task_id: u64) -> Result<&mut Task, RuntimeError> {
+    fn active_task(&mut self, index: usize, task_id: u64) -> Result<&mut Task, RuntimeError> {
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
@@ -338,7 +370,7 @@ impl WorkerPool {
             _ => Err(RuntimeError::new(
                 Some(index),
                 Some(task_id),
-                "no matching batch task",
+                "no matching active task",
             )),
         }
     }
