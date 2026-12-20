@@ -94,6 +94,51 @@ def test_idle_shutdown_never_collects(tmp_path):
     assert not (tmp_path / "seen").exists()
 
 
+def test_worker_imports_through_unconfigure(tmp_path):
+    write(tmp_path / "pytest.ini", "[pytest]\ntestpaths = tests\n")
+    for name in ("hashlib", "base64"):
+        write(tmp_path / f"tests/{name}.py", 'raise AssertionError("shadow imported")')
+    write(
+        tmp_path / "tests/conftest.py",
+        """
+        import base64  # noqa: F401
+        import hashlib  # noqa: F401
+        import sys
+        from pathlib import Path
+
+
+        def check(phase):
+            assert "pytest_burst.plugin" in sys.modules
+            for name in ("preflight", "_controller", "_plugins", "_hypothesis", "_async"):
+                assert "pytest_burst." + name not in sys.modules
+            Path(phase).touch()
+
+        check("initial")
+
+        def pytest_unconfigure():
+            check("finished")
+        """,
+    )
+    write(
+        tmp_path / "tests/test_one.py",
+        """
+        def test_one(worker_id, testrun_uid):
+            assert (worker_id, testrun_uid) == ("gw3", "some-run-id")
+        """,
+    )
+    events, _ = run_worker(tmp_path, [INIT, task(0, "tests/test_one.py"), SHUTDOWN])
+    assert events[-1]["exitstatus"] == 0, events
+    assert (tmp_path / "initial").exists()
+    assert (tmp_path / "finished").exists()
+
+
+def test_missing_required_worker_plugin_fails_before_ready(tmp_path, monkeypatch):
+    monkeypatch.setenv("_PYTEST_BURST_HYPOTHESIS", "1")
+    events, stderr = run_worker(tmp_path, [INIT, SHUTDOWN], fatal=True)
+    assert [event["type"] for event in events] == ["error"]
+    assert "missing Hypothesis entry point on worker" in stderr
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX initial conftest search")
 def test_initial_conftest_search_does_not_stat_every_test_file(tmp_path):
     write(tmp_path / "pytest.ini", "[pytest]\n")

@@ -21,7 +21,7 @@ from _pytest.main import wrap_session
 from _pytest.pathlib import scandir
 from pytest import ExitCode
 
-from .preflight import _TRUSTED_MODULES, _is_link
+from ._collection_checks import _TRUSTED_MODULES, _is_link
 
 _BUILTIN_COLLECT = {
     pytest.Dir: pytest.Dir.collect,

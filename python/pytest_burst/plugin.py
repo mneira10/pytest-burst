@@ -10,7 +10,6 @@ from collections.abc import Generator
 import pytest
 
 from . import _randomly
-from ._controller import ControllerError, run
 
 _workers = pytest.StashKey[int]()
 
@@ -22,6 +21,16 @@ def _xdist(config: pytest.Config) -> bool:
 
 def _worker() -> bool:
     return os.environ.get("PYTEST_BURST_WORKER") == "1"
+
+
+# Resolve imports before initial conftests can prepend test directories.
+# Workers need the same stdlib modules for Hypothesis and --pyargs, but
+# don't need the controller bridge or its plugin registry at startup.
+if _worker():
+    import base64  # noqa: F401
+    import hashlib  # noqa: F401
+else:
+    from . import _controller  # noqa: F401
 
 
 def _numprocesses(value: str) -> int | str:
@@ -212,6 +221,10 @@ def pytest_runtestloop(session: pytest.Session) -> bool | None:
     config = session.config
     if _workers not in config.stash:
         return None
+
+    # A later pytest.main call can run as controller in a former worker.
+    from ._controller import ControllerError, run
+
     try:
         status, fallback = run(session, config.stash[_workers], _uid(config))
     except ControllerError as exc:
