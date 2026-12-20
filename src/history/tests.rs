@@ -198,3 +198,5 @@ fn never_follow_or_replace_special_cache_paths() {
     assert!(path.is_symlink());
     assert_eq!(read(&target), [(1, 2)]);
 }
+
+mod placement;

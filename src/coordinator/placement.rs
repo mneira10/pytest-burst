@@ -4,12 +4,14 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use burst_runtime::{worker_id, ControllerRequest, ControllerResponse, WorkerEvent, WorkerPool};
 use burst_scheduler::{Assignment, Scheduler};
 
 use super::{CANCEL_GRACE, SHUTDOWN_TIMEOUT};
+use crate::history::loadfile::{self, Sources, Timings};
 use crate::{outcome, send, Result, INTERRUPTED};
 
 type Manifest = Vec<(String, Option<String>)>;
@@ -18,8 +20,9 @@ const POLL: Duration = Duration::from_millis(50);
 const DEFER_LOOKAHEAD_AT: usize = 8;
 
 pub(super) fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i32> {
+    let pending = loadfile::prefetch(&request);
     let mut pool = WorkerPool::spawn(&request)?;
-    let result = drive(&request, &mut pool, out);
+    let result = drive(&request, &mut pool, out, pending);
     if INTERRUPTED.load(Ordering::Relaxed) || result.is_err() {
         // Never requeue work or request fallback, even on a partial write.
         let _ = pool.cancel(CANCEL_GRACE);
@@ -29,7 +32,13 @@ pub(super) fn run(request: ControllerRequest, out: &mut impl Write) -> Result<i3
     } else {
         pool.shutdown(SHUTDOWN_TIMEOUT)?;
     }
-    result
+    let (status, timings) = result?;
+    if status == 0 && !INTERRUPTED.load(Ordering::Relaxed) {
+        if let Some(timings) = timings {
+            timings.save();
+        }
+    }
+    Ok(status)
 }
 
 fn forward(out: &mut impl Write, worker: usize, event: WorkerEvent) -> Result<()> {
@@ -42,7 +51,12 @@ fn forward(out: &mut impl Write, worker: usize, event: WorkerEvent) -> Result<()
     )
 }
 
-fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Write) -> Result<i32> {
+fn drive(
+    request: &ControllerRequest,
+    pool: &mut WorkerPool,
+    out: &mut impl Write,
+    pending: Option<Receiver<Sources>>,
+) -> Result<(i32, Option<Timings>)> {
     let mut manifest = None;
     let mut mismatch = None;
     let mut reports = HashSet::new();
@@ -53,7 +67,7 @@ fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Writ
     let mut status = outcome::NO_TESTS;
     while finished < request.workers {
         if INTERRUPTED.load(Ordering::Relaxed) {
-            return Ok(outcome::INTERRUPTED);
+            return Ok((outcome::INTERRUPTED, None));
         }
         let Some((worker, event)) = pool.recv_timeout(POLL)? else {
             continue;
@@ -111,7 +125,7 @@ fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Writ
         }
     }
     if matches!(status, 1..=4) {
-        return Ok(status);
+        return Ok((status, None));
     }
     if let Some(worker) = mismatch {
         return Err(format!(
@@ -122,10 +136,14 @@ fn drive(request: &ControllerRequest, pool: &mut WorkerPool, out: &mut impl Writ
     }
     let items = manifest.ok_or("missing placement manifest")?;
     if items.is_empty() {
-        return Ok(outcome::NO_TESTS);
+        return Ok((outcome::NO_TESTS, None));
     }
 
-    Execution::new(request.workers, &items)?.execute(pool, out)
+    // Never pause for disk I/O after collection. Take one snapshot or stay cold.
+    let sources = pending.and_then(|rx| rx.try_recv().ok());
+    let mut execution = Execution::new(request.workers, &items, sources)?;
+    let status = execution.execute(pool, out)?;
+    Ok((status, execution.timings))
 }
 
 // Partition indices, never node ID strings. Repeated IDs retain every
@@ -145,6 +163,33 @@ fn units(items: &Manifest) -> Vec<Vec<usize>> {
     }
     units.sort_by_key(|unit| std::cmp::Reverse(unit.len()));
     units
+}
+
+// With immediate reservations and at most two units per worker, slot i
+// gets i + workers (if present) before any worker can finish. Pair the
+// largest costs with the smallest, leaving the very largest unpaired
+// when the second row is short. Keep count order for ties and small gains.
+fn pair_by_duration(workers: usize, units: &mut Vec<Vec<usize>>, nanos: &[u64]) {
+    let mut order = (0..units.len()).collect::<Vec<_>>();
+    let peak = |order: &[usize]| {
+        (0..workers)
+            .map(|i| {
+                let second = order.get(i + workers).map_or(0, |&j| nanos[j]);
+                u128::from(nanos[order[i]]) + u128::from(second)
+            })
+            .max()
+            .unwrap()
+    };
+    let cold = peak(&order);
+    order.sort_by_key(|&i| std::cmp::Reverse(nanos[i]));
+    order[..workers].sort_by_key(|&i| nanos[i]);
+    let saving = cold.saturating_sub(peak(&order));
+    if saving >= Duration::from_millis(50).as_nanos() && saving * 10 >= cold {
+        *units = order
+            .into_iter()
+            .map(|i| std::mem::take(&mut units[i]))
+            .collect();
+    }
 }
 
 // pytest needs the actual next item to tear down exactly the right fixtures.
@@ -170,6 +215,7 @@ struct Execution<'a> {
     unclaimed: usize,
     pending_lookaheads: usize,
     lanes: Vec<Lane>,
+    timings: Option<Timings>,
     trace: bool,
 }
 
@@ -180,7 +226,7 @@ enum Lookahead {
 }
 
 impl<'a> Execution<'a> {
-    fn new(workers: usize, items: &'a Manifest) -> Result<Self> {
+    fn new(workers: usize, items: &'a Manifest, sources: Option<Sources>) -> Result<Self> {
         // A single worker satisfies every placement key. Grouping or sorting
         // would undo collection hooks that interleave files or classes.
         let mut units = if workers == 1 {
@@ -189,19 +235,30 @@ impl<'a> Execution<'a> {
             units(items)
         };
         let mut scheduler = Scheduler::new(2 * workers)?;
+        let mut timings = None;
         // Round-robin admission pairs slot i with i + workers. Prefer
         // pairing larger reservations with smaller active units if it
         // strictly reduces the peak. Deferred claims can still be stolen.
         if workers < units.len() && units.len() <= 2 * workers {
-            let (active, reserved) = units.split_at_mut(workers);
-            let peak = active[0].len() + reserved[0].len();
-            if active
-                .iter()
-                .rev()
-                .zip(reserved.iter())
-                .all(|(a, b)| a.len() + b.len() < peak)
-            {
-                active.sort_by_key(Vec::len);
+            // For equal short units the count heuristic is a tie, and no
+            // deferred checkpoint can expose a reservation to a steal.
+            let size = units[0].len();
+            if size < DEFER_LOOKAHEAD_AT && units.last().unwrap().len() == size {
+                timings = sources.and_then(|s| s.bind(items, &units));
+                if let Some(nanos) = timings.as_ref().and_then(|t| t.estimates.as_deref()) {
+                    pair_by_duration(workers, &mut units, nanos);
+                }
+            } else {
+                let (active, reserved) = units.split_at_mut(workers);
+                let peak = active[0].len() + reserved[0].len();
+                if active
+                    .iter()
+                    .rev()
+                    .zip(reserved.iter())
+                    .all(|(a, b)| a.len() + b.len() < peak)
+                {
+                    active.sort_by_key(Vec::len);
+                }
             }
         }
         for id in 0..units.len() {
@@ -223,6 +280,7 @@ impl<'a> Execution<'a> {
             units,
             scheduler,
             lanes,
+            timings,
             trace: std::env::var_os("PYTEST_BURST_TRACE").is_some_and(|value| value == "1"),
         })
     }
@@ -268,8 +326,11 @@ impl<'a> Execution<'a> {
     fn finish(&mut self, worker: usize, id: u64) -> Result<()> {
         let workers = self.lanes.len();
         let lane = &mut self.lanes[worker];
-        self.scheduler
-            .finish(lane.slot, id, lane.started.elapsed())?;
+        let elapsed = lane.started.elapsed();
+        self.scheduler.finish(lane.slot, id, elapsed)?;
+        if let Some(timings) = &mut self.timings {
+            timings.finish(self.units[id as usize][0], elapsed);
+        }
         lane.slot = lane.other_slot(workers);
         Ok(())
     }
@@ -301,7 +362,7 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
-    fn execute(mut self, pool: &mut WorkerPool, out: &mut impl Write) -> Result<i32> {
+    fn execute(&mut self, pool: &mut WorkerPool, out: &mut impl Write) -> Result<i32> {
         let workers = self.lanes.len();
         for worker in 0..workers {
             if INTERRUPTED.load(Ordering::Relaxed) {
@@ -363,7 +424,7 @@ impl<'a> Execution<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{units, Execution, Lookahead::*, Manifest};
+    use super::{pair_by_duration, units, Execution, Lookahead::*, Manifest};
 
     #[test]
     fn preserves_occurrences_and_separates_unmarked_items_from_named_groups() {
@@ -388,7 +449,7 @@ mod tests {
     // Resolve checkpoints in slot order to check preferred pairs before steals.
     fn initial_claims(workers: usize, sizes: &[usize]) -> Vec<String> {
         let items = manifest(sizes);
-        let mut run = Execution::new(workers, &items).unwrap();
+        let mut run = Execution::new(workers, &items, None).unwrap();
         (0..workers)
             .map(|worker| {
                 let (task, lookahead) = run.activate(worker).unwrap().unwrap();
@@ -411,7 +472,7 @@ mod tests {
     #[test]
     fn short_unit_cannot_reserve_past_a_pending_checkpoint() {
         let items = manifest(&[9, 7, 7, 7]);
-        let mut run = Execution::new(2, &items).unwrap();
+        let mut run = Execution::new(2, &items, None).unwrap();
         let (a, first) = run.activate(0).unwrap().unwrap();
         let (b, second) = run.activate(1).unwrap().unwrap();
         assert_eq!(first, Deferred);
@@ -437,7 +498,7 @@ mod tests {
     fn no_checkpoint_when_small_or_out_of_work() {
         for sizes in [&[32][..], &[32, 32], &[4; 32]] {
             let items = manifest(sizes);
-            let mut run = Execution::new(2, &items).unwrap();
+            let mut run = Execution::new(2, &items, None).unwrap();
             for worker in 0..sizes.len().min(2) {
                 assert!(matches!(
                     run.activate(worker).unwrap(),
@@ -462,5 +523,64 @@ mod tests {
         assert_eq!(initial_claims(3, &[9, 9, 7, 6, 6]), ["ad", "be", "c"]);
         // The worker finishing b first can still claim the fifth unit.
         assert_eq!(initial_claims(2, &[10, 9, 8, 4, 4]), ["ac", "bd"]);
+    }
+
+    // Model the two immediate claims per worker, without dispatch overhead.
+    // Costs are in milliseconds. Estimates can differ from the next run.
+    fn model(workers: usize, costs: &[u64], estimates: &[u64]) -> (Vec<String>, u64) {
+        let items = manifest(&vec![2; costs.len()]);
+        let mut files = units(&items);
+        if !estimates.is_empty() {
+            let nanos = estimates
+                .iter()
+                .map(|ms| ms * 1_000_000)
+                .collect::<Vec<_>>();
+            pair_by_duration(workers, &mut files, &nanos);
+        }
+        let mut assignments = vec![String::new(); workers];
+        let mut loads = vec![0; workers];
+        for (slot, unit) in files.iter().enumerate() {
+            let owner = slot % workers;
+            assignments[owner].push_str(items[unit[0]].1.as_ref().unwrap());
+            loads[owner] += costs[unit[0] / 2];
+        }
+        (assignments, loads.into_iter().max().unwrap())
+    }
+
+    #[test]
+    fn equal_counts_can_hide_a_costly_immediate_reservation() {
+        let costs = [480, 120, 300, 20];
+        assert_eq!(initial_claims(2, &[2; 4]), ["ac", "bd"]);
+        assert_eq!(model(2, &costs, &[]), (vec!["ac".into(), "bd".into()], 780));
+        assert_eq!(
+            model(2, &costs, &costs),
+            (vec!["cb".into(), "ad".into()], 500)
+        );
+        let five = [700, 600, 300, 400, 100];
+        assert_eq!(
+            model(3, &five, &five),
+            (vec!["dc".into(), "be".into(), "a".into()], 700)
+        );
+    }
+
+    #[test]
+    fn neutral_and_weak_gains_keep_cold_order_but_drift_can_hurt() {
+        for costs in [
+            [100; 4],            // equal
+            [480, 300, 20, 120], // already balanced
+            [48, 12, 30, 2],     // below 50 ms
+            [2000, 40, 100, 5],  // below 10%
+        ] {
+            assert_eq!(model(2, &costs, &costs), model(2, &costs, &[]));
+        }
+        let old = [700, 500, 400];
+        assert_eq!(model(2, &old, &[]).1, 1100);
+        assert_eq!(model(2, &old, &old).1, 900);
+        let changed = [300, 800, 500];
+        assert_eq!(model(2, &changed, &[]).1, 800);
+        assert_eq!(
+            model(2, &changed, &old),
+            (vec!["bc".into(), "a".into()], 1300)
+        );
     }
 }

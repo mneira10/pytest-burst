@@ -21,8 +21,9 @@ the full `loadfile` collection path. Every worker passes the original arguments
 to pytest in order, including parameter IDs containing spaces, brackets or
 `::`. An invalid selector stops all files before execution. After workers agree,
 each file forms one unit and idle workers can steal unstarted units. The
-streaming file checks, duration history and opt-in file splitting do not
-apply to this path. Explicit placement modes keep their normal keys.
+streaming file checks and opt-in file splitting do not apply to this path.
+Loadfile can use [its own duration history](history.md#loadfile).
+Explicit placement modes keep their normal keys.
 
 | Mode | Tests kept together |
 | --- | --- |
@@ -90,7 +91,7 @@ def pytest_collection_modifyitems(config, items):
 
 Pytest applies the hook alongside `-k`, `-m` and `--deselect` in normal hook
 order. Workers must agree on the final ordered IDs and file keys before any
-test starts. Burst keeps files whole and skips duration history and splitting.
+test starts. Burst keeps files whole.
 With one worker the complete order is preserved, including interleaved files.
 Use `-n 0` when a hook or import must run only once in the controller.
 
@@ -181,7 +182,8 @@ hooks and conftests workers might miss at startup keep the run serial.
 - With multiple workers, Rust starts with the largest units by item count
   and keeps collection order within each unit. When all units fit in two
   slots per worker, it prefers pairing larger reservations with smaller
-  active units if that lowers the peak item count.
+  active units if that lowers the peak item count. Equal-sized short files
+  can use [loadfile history](history.md#loadfile) to break a tie.
 - Only the last test of a unit needs the next unit for fixture teardown.
   When work is still available, workers running eight or more items wait
   until just before that test to reserve another unit. A shorter unit
