@@ -99,7 +99,18 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends bubblewrap
           fi
+          # Ubuntu restricts user namespace setup. Only the root-owned
+          # launcher outside the sandbox mounts needs this permission.
+          sudo install -D -o root -g root -m 0755 /usr/bin/bwrap /opt/burst-sandbox/bwrap
+          sudo apparmor_parser --add <<'PROFILE'
+          abi <abi/4.0>,
+          profile burst-sandbox /opt/burst-sandbox/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          export PATH="/opt/burst-sandbox:$PATH"
           .venv/bin/python benchmarks/corpus/check_host.py --wheel dist/*.whl
+          echo "/opt/burst-sandbox" >> "$GITHUB_PATH"
       - name: Compare all engines in the same sandboxed project
         if: matrix.workload != 'synthetic'
         run: |
@@ -147,7 +158,7 @@ jobs:
       - name: Check parity and build performance dashboard
         env:
           DIGEST: ${{ needs.wheel.outputs.digest }}
-        run: python3 benchmarks/hosted/report.py "$SCOPE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 benchmarks/hosted/dashboard.py "$SCOPE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

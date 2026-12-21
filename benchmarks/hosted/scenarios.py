@@ -143,7 +143,7 @@ def synthetic(output):
     if len(cpus) < 2:
         raise ValueError("need two CPUs")
     os.sched_setaffinity(0, cpus[:2])
-    data = {"machine": suite.machine(), "cases": {}}
+    data = {"machine": suite.machine(), "cases": {}, "wheel": os.environ["DIGEST"]}
     for case in CASES:
         print(case, flush=True)
         with tempfile.TemporaryDirectory() as tmp:

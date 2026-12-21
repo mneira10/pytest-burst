@@ -18,10 +18,7 @@ MANIFEST = hashlib.sha256(local.MANIFEST.read_bytes()).hexdigest()
 def metrics(rows):
     wall = [r["exit_ns"] for r in rows]
     first = [min(w["first_call_ns"] for w in r["executors"].values()) for r in rows]
-    if any(
-        type(t) is not int or not 0 < t <= 600_000_000_000 + 30_000_000_000
-        for t in wall + first
-    ):
+    if any(type(t) is not int or not 0 < t <= 630_000_000_000 for t in wall + first):
         raise ValueError("invalid timing")
     center = median(wall)
     return {
@@ -121,7 +118,10 @@ def collect(root, scope, wheel):
         try:
             if name in CASES:
                 source = root / "records-synthetic" / "synthetic.json"
-                data[name] = generated(name, json.loads(source.read_bytes()))
+                records = json.loads(source.read_bytes())
+                if records["wheel"] != wheel:
+                    raise ValueError("wheel mismatch")
+                data[name] = generated(name, records)
             else:
                 data[name] = project(root / f"records-{name}", name, wheel)
         except (
@@ -178,10 +178,11 @@ def render(data, runs):
     print(
         "\nOnly validated multi-worker results count toward 18/20. Synthetic cases are separate.\n"
     )
+    print("### Median wall time\n")
     print(
-        "| Workload | Result | IDs | First call, Burst | Serial wall | xdist wall | Burst wall | vs xdist | Rounds won |"
+        "| Workload | Result | IDs | Serial | xdist | Burst | vs xdist | Rounds won |"
     )
-    print("|:--|:--|--:|--:|--:|--:|--:|--:|--:|")
+    print("|:--|:--|--:|--:|--:|--:|--:|--:|")
     for name in [*local.PROJECTS, *CASES]:
         item = data[name]
         if item["status"] == "missing":
@@ -193,11 +194,10 @@ def render(data, runs):
             walls.append(
                 f"{stat['wall_ms']:.1f} ± {stat['mad_ms']:.1f}" if stat else "—"
             )
-        first = f"{engines['burst']['first_ms']:.1f}" if "burst" in engines else "—"
         change = f"{item['ratio'] - 1:+.1%}" if "ratio" in item else "—"
         wins = f"{item['wins']}/{ROUNDS}" if "wins" in item else "—"
         print(
-            f"| {name} | {item['status']} | {item.get('selected', '—')} | {first} | {' | '.join(walls)} | {change} | {wins} |"
+            f"| {name} | {item['status']} | {item.get('selected', '—')} | {' | '.join(walls)} | {change} | {wins} |"
         )
     print("\n### Burst controls\n")
     for name, variant, label in [
@@ -211,6 +211,21 @@ def render(data, runs):
                 f"- {label} changes median wall from {a['wall_ms']:.1f} to {b['wall_ms']:.1f} ms "
                 f"and active/started workers from {a['active']}/{a['workers']} to {b['active']}/{b['workers']}."
             )
+    print("\n### Median first call and workers with calls / started\n")
+    print("| Workload | Serial | xdist | Burst |")
+    print("|:--|--:|--:|--:|")
+    for name, item in data.items():
+        stats = item.get("engines", {})
+        if stats:
+            values = []
+            for engine in score.ENGINES:
+                if engine not in stats:
+                    values.append("—")
+                    continue
+                s = stats[engine]
+                workers = f" ({s['active']}/{s['workers']})" if s["workers"] else ""
+                values.append(f"{s['first_ms']:.1f}{workers}")
+            print(f"| {name} | {' | '.join(values)} |")
     print("\n### Recent main comparisons\n")
     print(
         "Burst wall / xdist wall. Prior runs newest first. A rise of at least 10% against the latest match flags a possible regression. Shared runners add noise.\n"
