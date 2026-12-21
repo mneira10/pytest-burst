@@ -1,10 +1,7 @@
 name: Performance benchmarks
-run-name: Verify upstream's system timezone data on dateutil alone
+run-name: Performance · ${{ inputs.scope }} · ${{ github.ref_name }}
 
 on:
-  # One isolated environment check, independent from the four-pin pilot.
-  push:
-    branches: [bench/actions-performance]
   workflow_dispatch:
     inputs:
       scope:
@@ -18,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  SCOPE: pilot
+  SCOPE: ${{ inputs.scope }}
   PYTHON: "3.12.14"
 
 jobs:
@@ -62,7 +59,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        workload: [dateutil]
+        workload: ${{ fromJSON(needs.wheel.outputs.matrix) }}
     env:
       WORKLOAD: ${{ matrix.workload }}
       DIGEST: ${{ needs.wheel.outputs.digest }}
@@ -141,7 +138,7 @@ jobs:
 
   report:
     needs: [wheel, measure]
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ !cancelled() && needs.wheel.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

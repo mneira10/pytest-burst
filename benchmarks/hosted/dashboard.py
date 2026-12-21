@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -30,7 +31,7 @@ def metrics(rows):
     }
 
 
-def summarize(result, engines, status, packages):
+def summarize(result, engines, status, environment):
     samples = result["samples"]
     if type(result["selected"]) is not int or not 0 < result["selected"] < 10**8:
         raise ValueError("invalid selection")
@@ -46,7 +47,7 @@ def summarize(result, engines, status, packages):
                 ROUNDS,
                 result["selection_sha256"],
                 result["outcomes_sha256"],
-                packages,
+                environment,
             ]
         ),
     }
@@ -88,7 +89,10 @@ def generated(case, records):
             or row["calls"] != result["selected"]
         ):
             raise ValueError("invalid worker participation")
-    return summarize(result, engines, "diagnostic", records["machine"]["packages"])
+    machine = records["machine"]
+    return summarize(
+        result, engines, "diagnostic", [machine["python"], machine["packages"]]
+    )
 
 
 def project(path, name, wheel):
@@ -104,8 +108,24 @@ def project(path, name, wheel):
         raise ValueError("different measurement inputs")
     status, engines = score.summarize(local.PROJECTS[name], campaign, result)
     if status in ("incomplete", "unsupported"):
-        return {"status": status}
-    return summarize(result, engines, status, result["packages"])
+        # Never echo the untrusted exception, even when pytest itself fails.
+        stage = re.match(
+            r"(fetch|build|measure|collection|reference|round [1-7] (?:serial|xdist|burst))\b",
+            result.get("error", ""),
+        )
+        return {"status": status, "stage": stage[1] if stage else "validation"}
+    if (
+        name == "dateutil"
+        and campaign.get("dateutil_tzdata_sha256") != local.DATEUTIL_TZDATA
+    ):
+        raise ValueError("wrong dateutil time zone database")
+    environment = [
+        campaign["python"],
+        campaign["sandbox_timezone_sha256"],
+        campaign.get("dateutil_tzdata_sha256"),
+        result["packages"],
+    ]
+    return summarize(result, engines, status, environment)
 
 
 def collect(root, scope, wheel):
@@ -141,7 +161,7 @@ def collect(root, scope, wheel):
         ):
             # Every requested job must supply complete evidence, even if a
             # different matrix leg failed. Do not print untrusted exceptions.
-            data[name] = {"status": "incomplete"}
+            data[name] = {"status": "incomplete", "stage": "evidence"}
     return data
 
 
@@ -202,8 +222,11 @@ def render(data, runs):
             )
         change = f"{item['ratio'] - 1:+.1%}" if "ratio" in item else "—"
         wins = f"{item['wins']}/{ROUNDS}" if "wins" in item else "—"
+        status = item["status"]
+        if "stage" in item:
+            status += f" ({item['stage']})"
         print(
-            f"| {name} | {item['status']} | {item.get('selected', '—')} | {' | '.join(walls)} | {change} | {wins} |"
+            f"| {name} | {status} | {item.get('selected', '—')} | {' | '.join(walls)} | {change} | {wins} |"
         )
     print("\n### Burst controls\n")
     for name, variant, label in [

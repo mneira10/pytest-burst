@@ -470,3 +470,61 @@ def test_installed_engines_on_local_suite(monkeypatch, tmp_path, plugin):
         assert ["fixture_plugin", "fixture-plugin"] in burst["plugins"]
         assert "fixture_plugin" in burst["fallback"]
         assert set(burst["executors"]) == {"main"}
+
+
+def test_dateutil_zoneinfo_is_checked_before_extraction(tmp_path):
+    wheel = tmp_path / "tzdata.whl"
+    wheel.write_bytes(b"wrong bytes")
+    with pytest.raises(ValueError, match="pinned tzdata"):
+        local.dateutil_zones(wheel)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="requires runner CLI")
+def test_dateutil_private_system_database(tmp_path, monkeypatch):
+    import zipfile
+
+    data = tmp_path / "tzdata.whl"
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("tzdata/zoneinfo/Asia/Tokyo", b"TZif")
+        z.writestr("tzdata/zoneinfo/__init__.py", b"not data")
+        z.writestr("tzdata/__init__.py", b"not data")
+    digest = hashlib.sha256(data.read_bytes()).hexdigest()
+    monkeypatch.setattr(local, "DATEUTIL_TZDATA", digest)
+    monkeypatch.setattr(local, "restore_ignored_signals", lambda: None)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/" + name)
+    mounts = []
+
+    def launch(args, log, limit):
+        i = args.index("/usr/share/zoneinfo")
+        assert args[i - 2] == "--ro-bind"
+        root = args[i - 1]
+        assert (root / "Asia/Tokyo").read_bytes() == b"TZif"
+        assert not list(root.rglob("*.py"))
+        mounts.append(root)
+        return subprocess.CompletedProcess(args, 0, b'{"error":"stop"}')
+
+    monkeypatch.setattr(local, "launch_sandbox", launch)
+    wheel = tmp_path / "burst.whl"
+    wheel.touch()
+    results = tmp_path / "results"
+    args = [
+        "local.py",
+        "run",
+        str(results),
+        "click",
+        "--wheel",
+        str(wheel),
+        "--dateutil-tzdata",
+        str(data),
+        "--fetch",
+    ]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit):
+        local.main()
+    assert not mounts
+    args[3] = "dateutil"
+    assert local.main() == 1
+    assert len(mounts) == 3 and not any(path.exists() for path in mounts)
+    campaign = json.loads((results / "campaign.json").read_text())
+    assert campaign["dateutil_tzdata_sha256"] == digest
+    assert campaign["sandbox_timezone_sha256"] == hashlib.sha256(b"TZif").hexdigest()
