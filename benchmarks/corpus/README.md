@@ -83,6 +83,14 @@ stops that project without retry, preserves partial evidence, and makes the
 run command exit nonzero after processing the remaining projects. A valid
 serial fallback is a completed measurement.
 
+For a dateutil-only run, `--dateutil-tzdata PATH` accepts the pinned
+`tzdata-2024.1-py2.py3-none-any.whl` used in the [hosted pilot](../hosted/README.md).
+The runner verifies its SHA-256 and mounts only timezone data at
+`/usr/share/zoneinfo` inside Bubblewrap. This supplies upstream's system
+IANA version while keeping the installed Python dependency independent.
+Use a fresh results directory. The campaign records the archive and local
+timezone hashes. Without this option every project uses host timezone data.
+
 ### Launch conditions
 
 Noninteractive Bash can start background jobs with SIGINT and SIGQUIT

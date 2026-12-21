@@ -1,5 +1,9 @@
 # Benchmarking pytest startup
 
+For a hosted comparison of an optimized wheel with serial pytest and xdist,
+use the [manual Actions workflow](hosted/README.md). The default runs generated
+cases only. The pilot and full corpus require an explicit scope selection.
+
 Run the benchmarks from the repository root with Python 3.10 or newer. The
 original comparison harness and its tests need no project build. Use a dedicated
 environment so every engine gets the same interpreter and dependencies.
