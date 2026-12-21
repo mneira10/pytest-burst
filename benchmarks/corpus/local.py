@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 if sys.version_info >= (3, 11):
@@ -24,6 +26,9 @@ PROJECTS = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
 SANDBOX_UMASK = 0o022
 TIMEZONE = "Asia/Tokyo"
 ZONE_FILE = Path("/usr/share/zoneinfo") / TIMEZONE
+# The pinned dateutil job tests system 2024a independently from its much
+# newer Python tzdata dependency. Only use verified, precompiled data files.
+DATEUTIL_TZDATA = "9068bc196136463f5245e51efda838afa15aaeca9903f49050dfa2679db4d252"
 INPUTS = (
     "bench.py",
     "suites.py",
@@ -46,6 +51,18 @@ def restore_ignored_signals():
             signal.signal(signal.SIGINT, signal.default_int_handler)
         if signal.getsignal(signal.SIGQUIT) == signal.SIG_IGN:
             signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+
+
+def dateutil_zones(path):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DATEUTIL_TZDATA:
+        raise ValueError("expected the pinned tzdata 2024.1 wheel")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {
+            name.removeprefix("tzdata/zoneinfo/"): archive.read(name)
+            for name in archive.namelist()
+            if name.startswith("tzdata/zoneinfo/") and not name.endswith(("/", ".py"))
+        }
 
 
 def sandbox(inputs, work, phase):
@@ -97,6 +114,8 @@ def sandbox(inputs, work, phase):
         "--chdir",
         "/work/project",
     ]
+    if (inputs / "zoneinfo").is_dir():
+        flags.extend(["--ro-bind", inputs / "zoneinfo", "/usr/share/zoneinfo"])
     env = {
         "PATH": "/tools:/usr/bin:/bin",
         "HOME": "/tmp/home",
@@ -170,6 +189,11 @@ def execute(options, name, log):
             (inputs / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(HERE.parent / path, inputs / path)
         shutil.copy(options.wheel, inputs)
+        if name == "dateutil" and options.zones:
+            for key, data in options.zones.items():
+                path = inputs / "zoneinfo" / key
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
         diagnostics = {}
         if name == "fpdf2":
             diagnostics["java_available"] = check_java(inputs, work, log)
@@ -219,6 +243,11 @@ def main():
     run.add_argument("results", type=Path)
     run.add_argument("names", nargs="+", choices=[*PROJECTS, "all"])
     run.add_argument("--wheel", type=Path, required=True)
+    run.add_argument(
+        "--dateutil-tzdata",
+        type=Path,
+        help="tzdata 2024.1 wheel for a dateutil-only run",
+    )
     run.add_argument("--fetch", action="store_true", required=True)
     run.add_argument("--repeats", type=int, default=3)
     run.add_argument("--timeout", type=int, default=180)
@@ -253,10 +282,20 @@ def main():
         if "all" in names or len(set(names)) != len(names):
             parser.error("choose distinct projects or all")
         restore_ignored_signals()
+        options.zones = None
         try:
-            zone_hash = hashlib.sha256(ZONE_FILE.read_bytes()).hexdigest()
+            if options.dateutil_tzdata:
+                if names != ["dateutil"]:
+                    parser.error("--dateutil-tzdata requires a dateutil-only run")
+                options.zones = dateutil_zones(options.dateutil_tzdata)
+            zone = options.zones[TIMEZONE] if options.zones else ZONE_FILE.read_bytes()
+            zone_hash = hashlib.sha256(zone).hexdigest()
+        except ValueError as exc:
+            parser.error(str(exc))
         except OSError:
-            parser.error(f"install tzdata with a readable {ZONE_FILE}")
+            parser.error(
+                f"check the supplied wheel or install tzdata with a readable {ZONE_FILE}"
+            )
         results.mkdir(parents=True, exist_ok=True)
         campaign = {
             "manifest": manifest,
@@ -270,6 +309,8 @@ def main():
             "sandbox_timezone_sha256": zone_hash,
             "restore_ignored_signals": ["SIGINT", "SIGQUIT"],
         }
+        if options.zones:
+            campaign["dateutil_tzdata_sha256"] = DATEUTIL_TZDATA
         settings = results / "campaign.json"
         if settings.exists() and json.loads(settings.read_text()) != campaign:
             parser.error("choose a fresh directory for different campaign settings")

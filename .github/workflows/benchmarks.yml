@@ -1,8 +1,8 @@
 name: Performance benchmarks
-run-name: Validate the standalone synthetic report and diagnose dateutil separately
+run-name: Verify upstream's system timezone data on dateutil alone
 
 on:
-  # Temporary branch-only diagnostic. Never add this attempt to the pilot.
+  # One isolated environment check, independent from the four-pin pilot.
   push:
     branches: [bench/actions-performance]
   workflow_dispatch:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  SCOPE: synthetic
+  SCOPE: pilot
   PYTHON: "3.12.14"
 
 jobs:
@@ -62,7 +62,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        workload: [synthetic, dateutil]
+        workload: [dateutil]
     env:
       WORKLOAD: ${{ matrix.workload }}
       DIGEST: ${{ needs.wheel.outputs.digest }}
@@ -114,9 +114,19 @@ jobs:
       - name: Compare all engines in the same sandboxed project
         if: matrix.workload != 'synthetic'
         run: |
+          extra=()
+          if [[ "$WORKLOAD" == dateutil ]]; then
+            # Supply upstream's system IANA version as data only. The runner
+            # verifies the digest before reading the archive.
+            tzfile="$RUNNER_TEMP/tzdata-2024.1-py2.py3-none-any.whl"
+            curl --fail --silent --show-error --max-time 60 \
+              "https://files.pythonhosted.org/packages/65/58/f9c9e6be752e9fcb8b6a0ee9fb87e6e7a1f6bcab2cdc73f02bb7ba91ada0/tzdata-2024.1-py2.py3-none-any.whl" \
+              --output "$tzfile"
+            extra=(--dateutil-tzdata "$tzfile")
+          fi
           # Never interpret project output as runner commands or upload log tails.
           .venv/bin/python benchmarks/corpus/local.py run records "$WORKLOAD" \
-            --wheel dist/*.whl --fetch --repeats 7 --timeout 600 \
+            --wheel dist/*.whl --fetch --repeats 7 --timeout 600 "${extra[@]}" \
             > "$RUNNER_TEMP/measurement.log" 2>&1
       - name: Extract bounded pytest failure names
         if: failure() && matrix.workload != 'synthetic'
@@ -131,7 +141,7 @@ jobs:
 
   report:
     needs: [wheel, measure]
-    if: ${{ !cancelled() && needs.wheel.result == 'success' }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -143,7 +153,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: records-synthetic
+          pattern: records-*
           path: raw
       - name: Read recent main summaries
         if: github.event_name == 'workflow_dispatch'
