@@ -1,8 +1,8 @@
 name: Performance benchmarks
-run-name: Performance · ${{ inputs.scope || 'pilot' }} · ${{ github.ref_name }}
+run-name: Validate the standalone synthetic report and diagnose dateutil separately
 
 on:
-  # One-time hosted validation before this workflow exists on main.
+  # Temporary branch-only diagnostic. Never add this attempt to the pilot.
   push:
     branches: [bench/actions-performance]
   workflow_dispatch:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  SCOPE: ${{ inputs.scope || 'pilot' }}
+  SCOPE: synthetic
   PYTHON: "3.12.14"
 
 jobs:
@@ -62,7 +62,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        workload: ${{ fromJSON(needs.wheel.outputs.matrix) }}
+        workload: [synthetic, dateutil]
     env:
       WORKLOAD: ${{ matrix.workload }}
       DIGEST: ${{ needs.wheel.outputs.digest }}
@@ -118,6 +118,9 @@ jobs:
           .venv/bin/python benchmarks/corpus/local.py run records "$WORKLOAD" \
             --wheel dist/*.whl --fetch --repeats 7 --timeout 600 \
             > "$RUNNER_TEMP/measurement.log" 2>&1
+      - name: Extract bounded pytest failure names
+        if: failure() && matrix.workload != 'synthetic'
+        run: .venv/bin/python benchmarks/hosted/failures.py "records/$WORKLOAD.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -140,7 +143,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: records-*
+          pattern: records-synthetic
           path: raw
       - name: Read recent main summaries
         if: github.event_name == 'workflow_dispatch'

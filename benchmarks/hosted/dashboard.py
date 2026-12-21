@@ -111,19 +111,25 @@ def project(path, name, wheel):
 def collect(root, scope, wheel):
     requested = workloads(scope)
     data = {}
+    # download-artifact flattens a single matching archive into the target
+    # directory, even with a pattern. This also happens on partial failures.
     for name in [*CASES, *local.PROJECTS]:
         if name not in CASES and name not in requested:
             data[name] = {"status": "missing"}
             continue
         try:
+            workload = "synthetic" if name in CASES else name
+            directory = root / f"records-{workload}"
+            if not directory.exists():
+                directory = root
             if name in CASES:
-                source = root / "records-synthetic" / "synthetic.json"
+                source = directory / "synthetic.json"
                 records = json.loads(source.read_bytes())
                 if records["wheel"] != wheel:
                     raise ValueError("wheel mismatch")
                 data[name] = generated(name, records)
             else:
-                data[name] = project(root / f"records-{name}", name, wheel)
+                data[name] = project(directory, name, wheel)
         except (
             OSError,
             ValueError,
