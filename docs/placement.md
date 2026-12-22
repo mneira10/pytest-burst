@@ -190,13 +190,56 @@ checks the source and loaded values before dispatch. Computed paths,
 other conditions, `collect_ignore_glob`, custom `pytest_ignore_collect`
 hooks and conftests workers might miss at startup keep the run serial.
 
+## Nested conftests
+
+Pytest loads a file such as `services/cart/tests/conftest.py` only when it
+collects that directory. Burst reads its syntax before dispatch, without
+importing it. The run stays parallel in every mode, including streaming
+`worksteal`, if the file contains only these top-level statements.
+
+- Imports, except `*`.
+- Undecorated functions and `pytest.fixture` definitions. Fixtures can use
+  any scope, `autouse`, `params` and `pytest.param`.
+- Assignments of a value without a call to a single name.
+
+```python
+import pytest
+from shop.testing import Cart
+
+CURRENCY = "EUR"
+
+@pytest.fixture
+def cart():
+    with Cart(CURRENCY) as cart:
+        yield cart
+```
+
+Hooks, `pytest_plugins`, `collect_ignore`, classes, conditions and calls at
+the top level keep the run serial. So does any other name starting with
+`pytest_` or `__`. For example, move `DATA = Path(__file__).parent` into a
+fixture. Nested conftests also need serial pytest with `--pyargs`,
+`--doctest-modules`, `consider_namespace_packages`, Hypothesis,
+pytest-asyncio or AnyIO.
+
+Two directories can contain packages or helper modules with the same import
+name. One pytest process would use the first or report a mismatch. Burst
+runs serially if these nested conftests belong to or directly import them.
+
+Keep imports free of side effects. Each worker imports only the conftests
+for files it collects, and earlier tests may already have run. An import
+error in a nested conftest fails the run after those tests finish.
+
+If a project falls back for another nested conftest, pass its directory
+explicitly so pytest loads it at startup. The usual checks for loaded
+conftests then apply.
+
 ## Execution and limits
 
 - Each worker collects the full selection once before execution. This costs
   startup time and memory per worker. Imports and collection hooks run in
   every worker. Already loaded conftests may use
   `pytest_collection_modifyitems` in these modes. Other preflight checks
-  still apply, including those for unknown plugins and unloaded conftests.
+  still apply, including those for unknown plugins and [nested conftests](#nested-conftests).
 - When you mix Python files, node IDs and directories, Burst can skip
   rebuilding unrelated sibling collectors for each file. For example,
   `burst --dist=loadfile a.py b.py::test_x sub/` keeps all three paths

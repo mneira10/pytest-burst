@@ -356,9 +356,15 @@ class Worker:
         try:
             config.hook.pytest_collection(session=session)
         except pytest.UsageError as exc:
-            for message in exc.args:
-                print(f"ERROR: {message}", file=sys.stderr, flush=True)
-            status = ExitCode.USAGE_ERROR
+            if session.testsfailed > previous_failures:
+                # A parent directory already reported why it cannot provide
+                # this file, e.g. a nested conftest that fails to import.
+                # The missing collector is our explicit path, not user input.
+                status = ExitCode.INTERRUPTED
+            else:
+                for message in exc.args:
+                    print(f"ERROR: {message}", file=sys.stderr, flush=True)
+                status = ExitCode.USAGE_ERROR
         else:
             if (
                 session.testsfailed > previous_failures
