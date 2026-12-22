@@ -87,7 +87,7 @@ and the separate [results for 20 real projects](#real-project-results).
 
 In the default `worksteal` mode, workers collect files as they arrive. Burst
 uses [past file durations](docs/history.md) to start expensive work early.
-Once all files have been assigned, an idle worker can help finish a slow
+Once all files have been assigned, every idle worker can help finish a slow
 file. Burst [estimates the savings](crates/burst-runtime/batches.md) from
 recent tests and the cost of collecting the file again.
 Set `PYTEST_BURST_HISTORY=0` for a cold run or `PYTEST_BURST_TRACE=1` to
@@ -192,7 +192,7 @@ or generate parameters based on other files.
 - Session fixtures are local to each worker and can span files. Package
   fixtures can run again for each file, even on the same worker. Use
   `worker_id` (`gw0`, `gw1`, …) and the shared `testrun_uid` to isolate resources.
-- A split imports the file on two workers. Shared project fixtures veto
+- A split imports the file on each worker that helps. Shared project fixtures veto
   splitting. Set `PYTEST_BURST_SPLIT=0` to keep files whole if imports have
   side effects or tests depend on module state. The explicit one-file
   shortcut `PYTEST_BURST_SPLIT=1` still works for 64+ independent items.

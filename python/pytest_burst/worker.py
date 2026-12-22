@@ -330,7 +330,7 @@ class Worker:
                 self.shutdown_status = status
                 return status
             fields = {}
-            if command["type"] == "run_adaptive" or "take_from" in command:
+            if command["type"] == "run_adaptive" or "take" in command:
                 # Earlier files can leave shared fixture definitions registered.
                 from ._batch import can_receive
 
@@ -381,8 +381,9 @@ class Worker:
             if not prepare(self, session, selected, command):
                 return None
         nodeids = [item.nodeid for item in selected]
+        # Each part of a split file can be split again.
         self.adaptive = (
-            command["type"] == "run_adaptive"
+            command["type"] != "run"
             and len(nodeids) >= 8
             and not self.collect_reports
             and len(set(nodeids)) == len(nodeids)

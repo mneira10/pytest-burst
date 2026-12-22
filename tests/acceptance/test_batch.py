@@ -555,7 +555,8 @@ def test_unrelated_worker_can_reach_checkpoints_during_handoff(tmp_path):
     result = invoke(tmp_path, source, "-n3", split=None)
     assert result.returncode == 0, result.stdout
     assert "45 passed" in result.stdout
-    assert result.stdout.count("released ") == 1
+    # The third worker finishes during the handoff, then takes its own share.
+    assert result.stdout.count("released ") == 2
     assert (tmp_path / "side_done").exists()
     assert Counter(row for log in records(tmp_path).values() for row in log) == Counter(
         expected(range(32))
@@ -592,3 +593,111 @@ def test_single_file_split_preserves_previous_whole_duration(tmp_path):
     assert "released " in result.stdout
     assert len(records(tmp_path)) == 2
     assert history.read_bytes() == previous
+
+
+# Hold the first item until every worker can take part, independent of
+# how quickly the host starts them.
+READY_SAMPLES = SAMPLES.replace(
+    "        send(self, kind, **fields)",
+    """        send(self, kind, **fields)
+        if kind == "ready":
+            Path(os.environ["PYTEST_XDIST_WORKER"] + ".ready").touch()""",
+)
+WIDE = (
+    WORK.replace("range(65)", "range(64)")
+    + """
+        import time
+        deadline = time.monotonic() + 10
+        while len(list(Path().glob("gw*.ready"))) < COUNT:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+"""
+)
+# Concurrent appends to one shared file can overwrite each other on Windows.
+IMPORTS = """
+    with open("imports-" + worker, "a") as out:
+        print(worker, file=out)
+"""
+
+
+def imports(root):
+    return sorted(w for p in root.glob("imports-*") for w in p.read_text().split())
+
+
+def ranges(root):
+    """Check fixture lifetimes and return each worker's items in order."""
+    result = {}
+    for name, log in records(root).items():
+        items = [int(line.split()[1]) for line in log[::3]]
+        assert log == expected(items)
+        result[name] = items
+    return result
+
+
+@pytest.mark.parametrize("runner", BURST)
+@pytest.mark.parametrize("failure", [None, 0, 63])
+def test_one_checkpoint_spreads_a_file_across_every_idle_worker(
+    tmp_path, runner, failure
+):
+    (tmp_path / "conftest.py").write_text(READY_SAMPLES)
+    source = WIDE.replace("COUNT", "4")
+    source += f'        if i == {failure}: pytest.fail("failed item")\n' + IMPORTS
+    result = invoke(
+        tmp_path, source, "-n4", "--junitxml=report.xml", runner=runner, split=None
+    )
+    assert result.returncode == int(failure is not None), result.stdout
+    assert result.stdout.count("released ") == 3, result.stdout
+    # Equal shares of the unstarted items, each in collection order.
+    shares = sorted(ranges(tmp_path).values())
+    assert [i for share in shares for i in share] == list(range(64))
+    completed = len(shares[0]) - len(shares[1])
+    assert len(shares) == 4
+    assert completed >= 3
+    assert max(map(len, shares[1:])) - min(map(len, shares[1:])) <= 1
+    assert imports(tmp_path) == ["gw0", "gw1", "gw2", "gw3"]
+    (suite,) = ET.parse(tmp_path / "report.xml").getroot().findall("testsuite")
+    assert suite.get("tests") == "64"
+    assert suite.get("failures") == str(int(failure is not None))
+    assert not (tmp_path / ".pytest_cache/d/pytest-burst/durations.json").exists()
+
+
+def test_worker_idle_after_a_split_joins_the_same_file(tmp_path):
+    (tmp_path / "conftest.py").write_text(READY_SAMPLES)
+    (tmp_path / "test_tiny.py").write_text(dedent(TINY))
+    source = (
+        WIDE.replace("COUNT", "3")
+        + """
+        if Path("removed").exists():
+            Path("continue").touch()
+            while not Path("idle").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+"""
+        + IMPORTS
+    )
+    result = invoke(tmp_path, source, "-n3", split=None)
+    assert result.returncode == 0, result.stdout
+    assert "65 passed" in result.stdout
+    assert result.stdout.count("released ") == 2, result.stdout
+    shares = ranges(tmp_path)
+    assert (tmp_path / "tiny").read_text() in shares
+    assert sorted(i for share in shares.values() for i in share) == list(range(64))
+    # No worker collects the file again, even when it runs out of work first.
+    assert imports(tmp_path) == ["gw0", "gw1", "gw2"]
+
+
+def test_one_mismatched_recipient_stops_every_part(tmp_path):
+    (tmp_path / "conftest.py").write_text(READY_SAMPLES)
+    source = WIDE.replace("COUNT", "4").replace(
+        "range(64)",
+        "([1, 0, *range(2, 64)] if Path('removed').exists() and "
+        "worker == max(p.stem for p in Path().glob('gw*.ready') "
+        "if not p.with_suffix('.log').exists()) else range(64))",
+    )
+    result = invoke(tmp_path, source, "-n4", split=None)
+    assert result.returncode == 3, result.stdout
+    assert "recipient collection differs" in result.stdout
+    assert "falling back" not in result.stdout
+    ((_, prefix),) = ranges(tmp_path).items()
+    assert prefix == list(range(len(prefix)))
+    assert 4 <= len(prefix) < 64

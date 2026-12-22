@@ -151,14 +151,7 @@ struct Active {
     owner: usize,
     file: Candidate,
     started: Instant,
-    progress: Progress,
-}
-
-enum Progress {
-    Whole,
-    Adaptive,
-    Sampling(batch::Sample),
-    Split { counted: bool, both_running: bool },
+    split: Option<batch::Split>,
 }
 
 struct Run {
@@ -168,8 +161,9 @@ struct Run {
     next_id: u64,
     idle: VecDeque<usize>,
     running: HashMap<u64, Active>,
-    // A recipient gets a unique pool task, but shares the file assignment.
-    peers: HashMap<u64, u64>,
+    // Every worker task in flight. The recipients of a split get unique pool
+    // tasks, but share the file assignment.
+    parts: HashMap<u64, batch::Part>,
     unavailable: HashSet<usize>,
     dispatched: bool,
     status: i32,
@@ -185,7 +179,7 @@ impl Run {
             next_id: 0,
             idle: VecDeque::new(),
             running: HashMap::new(),
-            peers: HashMap::new(),
+            parts: HashMap::new(),
             unavailable: HashSet::new(),
             dispatched: false,
             status: outcome::NO_TESTS,
@@ -246,13 +240,10 @@ impl Run {
                     owner: worker,
                     file,
                     started: Instant::now(),
-                    progress: if mode == batch::Mode::Adaptive {
-                        Progress::Adaptive
-                    } else {
-                        Progress::Whole
-                    },
+                    split: None,
                 },
             );
+            self.parts.insert(id, batch::Part::whole(id));
             // Even a partial write can start tests. Never request fallback
             // after the first dispatch, including when earlier files were empty.
             self.dispatched = true;
@@ -272,30 +263,22 @@ impl Run {
                 return Ok(());
             }
             WorkerEvent::Collected { task_id, nodeids } => {
-                if let Some(id) = self.peers.get(task_id) {
-                    // An adaptive donor has already announced the entire file.
-                    // The pool still verifies the recipient's exact selection.
-                    if matches!(
-                        self.running[id].progress,
-                        Progress::Split { counted: true, .. }
-                    ) {
-                        return Ok(());
-                    }
-                } else if nodeids.len() >= 8 {
-                    let active = self.running.get_mut(task_id).ok_or("unknown collection")?;
-                    if matches!(active.progress, Progress::Adaptive) {
-                        active.progress = Progress::Sampling(batch::Sample::new(
-                            active.started.elapsed(),
-                            nodeids,
-                        ));
-                    }
+                let part = self.parts.get_mut(task_id).ok_or("unknown collection")?;
+                if part.sample.is_none() && nodeids.len() >= 8 {
+                    let started = self.running[&part.file].started;
+                    part.sample = Some(batch::Sample::new(started.elapsed(), nodeids));
+                }
+                // The donor may have already announced this part's items.
+                // The pool still verifies the recipient's exact selection.
+                if part.counted {
+                    return Ok(());
                 }
             }
             WorkerEvent::Report { task_id, data, .. } => {
-                if let Some(Active {
-                    progress: Progress::Sampling(sample),
-                    ..
-                }) = self.running.get_mut(task_id)
+                if let Some(sample) = self
+                    .parts
+                    .get_mut(task_id)
+                    .and_then(|part| part.sample.as_mut())
                 {
                     sample.observe(data);
                 }
@@ -308,26 +291,21 @@ impl Run {
                 if *can_receive == Some(false) {
                     self.unavailable.insert(worker);
                 }
-                let id = self.peers.remove(task_id).unwrap_or(*task_id);
-                let active = self
-                    .running
-                    .get_mut(&id)
-                    .ok_or("unexpected task completion")?;
-                if let Progress::Split {
-                    both_running: both @ true,
-                    ..
-                } = &mut active.progress
-                {
-                    *both = false;
-                } else {
+                let id = self
+                    .parts
+                    .remove(task_id)
+                    .ok_or("unexpected task completion")?
+                    .file;
+                // The assignment lasts until every part of the file is done.
+                if self.parts.values().all(|part| part.file != id) {
+                    let active = self.running.remove(&id).ok_or("unknown file")?;
                     let elapsed = active.started.elapsed();
                     self.scheduler.finish(active.owner, id, elapsed)?;
-                    if !matches!(active.progress, Progress::Split { .. }) {
+                    if active.split.is_none() {
                         if let Some(history) = &mut self.history {
                             history.finish(id, *exitstatus, elapsed);
                         }
                     }
-                    self.running.remove(&id);
                 }
                 self.idle.push_back(worker);
                 self.status = outcome::combine(self.status, *exitstatus)?;

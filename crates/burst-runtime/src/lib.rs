@@ -206,13 +206,13 @@ impl WorkerPool {
     }
 
     /// Collect without authorization to run. The coordinator compares both
-    /// full selections, even when the recipient will only keep a suffix.
+    /// full selections, even when the recipient will only keep a range.
     pub fn prepare_batch(
         &mut self,
         index: usize,
         task_id: u64,
         path: String,
-        take_from: Option<usize>,
+        take: Option<(usize, usize)>,
     ) -> Result<(), RuntimeError> {
         self.reserve(index, Task::preparing(task_id), Some(&path))?;
         self.send(
@@ -220,7 +220,7 @@ impl WorkerPool {
             WorkerCommand::PrepareBatch {
                 task_id,
                 path,
-                take_from,
+                take,
             },
         )
     }

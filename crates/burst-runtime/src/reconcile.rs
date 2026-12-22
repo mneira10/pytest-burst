@@ -77,7 +77,7 @@ impl Task {
     pub fn preparing(id: u64) -> Self {
         Self {
             phase: Phase::Preparing,
-            ..Self::new(id)
+            ..Self::adaptive(id)
         }
     }
 
@@ -104,7 +104,8 @@ impl Task {
     }
 
     pub fn release(&mut self, removed: &[String]) -> Result<(), &'static str> {
-        if !matches!(self.phase, Phase::Prepared) {
+        // One pause can release several suffixes, each acknowledged in turn.
+        if !matches!(self.phase, Phase::Prepared | Phase::Released) {
             return Err("cannot release an unprepared or started batch");
         }
         if let Some(selection) = &mut self.selection {
@@ -131,7 +132,6 @@ impl Task {
             if !matches!(self.phase, Phase::Released) || selection.nodeids != nodeids {
                 return Err("start differs from retained selection");
             }
-            self.checkpoints = Checkpoints::Disabled;
             self.phase = Phase::Running;
         } else {
             self.phase = Phase::Starting(nodeids.to_vec());
@@ -701,6 +701,7 @@ mod tests {
         .unwrap();
         assert!(task.resume(1).is_err());
         assert!(task.start(&["b".into()]).is_err());
+        assert!(task.release(&["b".into()]).is_err()); // Already the lookahead.
         task.start(&retained).unwrap();
         assert!(task.accept(&report("a", "setup", "passed")).is_err());
         for when in ["setup", "call", "teardown"] {
@@ -714,5 +715,49 @@ mod tests {
         };
         assert!(task.accept(&done(0)).is_err());
         task.accept(&done(1)).unwrap();
+    }
+
+    #[test]
+    fn one_pause_can_release_several_suffixes_and_a_later_one_more() {
+        let mut task = Task::adaptive(7);
+        let nodeids = ["a", "b", "c", "d", "e", "f"].map(String::from);
+        task.accept(&WorkerEvent::Collected {
+            task_id: 7,
+            nodeids: nodeids.to_vec(),
+        })
+        .unwrap();
+        let release = |task: &mut Task, range: std::ops::Range<usize>| {
+            task.release(&nodeids[range.clone()]).unwrap();
+            assert!(task.release(&nodeids[range.clone()]).is_err()); // Unacknowledged.
+            task.accept(&WorkerEvent::Released {
+                task_id: 7,
+                transfer_id: 9,
+                recipient: 1,
+                nodeids: nodeids[range].to_vec(),
+            })
+            .unwrap();
+        };
+        let run = |task: &mut Task, node: &str| {
+            for when in ["setup", "call", "teardown"] {
+                task.accept(&report(node, when, "passed")).unwrap();
+            }
+        };
+        run(&mut task, "a");
+        task.accept(&checkpoint(1)).unwrap();
+        release(&mut task, 5..6);
+        release(&mut task, 4..5);
+        task.start(&nodeids[..4]).unwrap();
+        assert!(task.accept(&checkpoint(1)).is_err()); // Needs new progress.
+        run(&mut task, "b");
+        task.accept(&checkpoint(2)).unwrap();
+        release(&mut task, 3..4);
+        task.start(&nodeids[..3]).unwrap();
+        run(&mut task, "c");
+        task.accept(&WorkerEvent::Done {
+            task_id: 7,
+            exitstatus: 0,
+            can_receive: Some(true),
+        })
+        .unwrap();
     }
 }
