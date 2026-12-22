@@ -88,6 +88,8 @@ reduces the largest item count assigned to any worker.
   Python version guards use [full collection](placement.md). Explicit
   targets still take precedence. Computed paths and `collect_ignore_glob`
   keep the run serial.
+- [Nested conftests](placement.md#nested-conftests) that only define plain
+  fixtures no longer force a serial run. Hooks and other top-level code do.
 - `--basetemp` gives each worker a separate subdirectory. Use a disposable
   directory outside the project and collection paths. Pytest clears its
   contents. Overlapping or ambiguous paths can trigger serial fallback.

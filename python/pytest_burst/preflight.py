@@ -2,6 +2,7 @@
 
 Only inspect plugins pytest already loaded and directory metadata. Never import
 a test or try to predict what arbitrary Python in an unseen conftest will do.
+An unseen conftest must parse as plain fixture definitions and imports.
 Parametrization must be local to each test. Plugins first registered by a test
 module and changes to the tree after this check are outside this guarantee.
 """
@@ -24,6 +25,7 @@ from _pytest.python import path_matches_patterns
 from pluggy import HookCaller, HookImpl
 
 from ._collection_checks import _TRUSTED_MODULES, _is_link
+from ._conftests import NestedConftests
 from ._plugins import WORKER_PLUGINS, plugin_reason
 
 _PER_TEST_HOOKS = {"pytest_generate_tests", "pytest_make_parametrize_id"}
@@ -408,6 +410,7 @@ def _directory_reason(
     """Check selected trees once. Leave ordinary file matching to Rust."""
     manager = config.pluginmanager
     check_conftest = not config.option.noconftest
+    nested = None
     check_imports = config.option.importmode != "importlib"
     python_files = config.getini("python_files")
     patterns = config.getini("norecursedirs")
@@ -450,7 +453,13 @@ def _directory_reason(
                     and name.casefold() == "conftest.py"
                     and not manager.hasplugin(entry.path)
                 ):
-                    return f"unloaded conftest {entry.path}"
+                    if nested is None:
+                        nested = NestedConftests(config)
+                    if not nested.supports(Path(entry.path)):
+                        return (
+                            f"unloaded conftest {entry.path} "
+                            "is not limited to supported fixtures"
+                        )
                 python_file = not is_dir and name.endswith(".py")
                 if python_file and check_imports:
                     if name not in names:

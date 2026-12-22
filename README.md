@@ -171,7 +171,9 @@ before assigning any tests**.
 - `--collect-only`, `--last-failed`, `--dist=load` and `--dist=each`.
 - `-x` or a positive `--maxfail`. Serial pytest can stop within a file without
   other workers starting more tests. `--maxfail=0` disables the limit.
-- Unknown plugins, unloaded conftests and unsupported selection patterns.
+- Unknown plugins and unsupported selection patterns.
+- Nested conftests that pytest loads during collection, unless they only
+  define [supported fixtures](docs/placement.md#nested-conftests).
 - Repeated or overlapping selectors, such as a class and one of its methods,
   a function and one of its parameters, a file and a node in it, overlapping
   directories, or `--keep-duplicates`. Pytest versions differ on these cases.
