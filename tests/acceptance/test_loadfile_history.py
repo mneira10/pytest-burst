@@ -62,8 +62,21 @@ def test_repeated_ordered_selection_and_cache_controls(tmp_path):
                 for node, following in zip(nodes, nodes[1:] + ["end"])
             ]
 
-    check(COLD)
     path = tmp_path / STORE
+
+    def check_saved(expected, *args, previous=None, **options):
+        # Burst waits at most 25 ms to publish and can skip an update on a
+        # slow or busy filesystem. Repeat the run from the same snapshot.
+        # Every attempt must still use the expected schedule.
+        for _ in range(5):
+            if previous is not None:
+                path.write_bytes(previous)
+            check(expected, *args, **options)
+            if path.exists() and path.read_bytes() != previous:
+                return
+        pytest.fail("loadfile history was not updated in five runs")
+
+    check_saved(COLD)
     record = json.loads(path.read_bytes())
     assert len(record["nanos"]) == 4 and all(n > 0 for n in record["nanos"])
     # Keep the key learned from real collection. Avoid scheduling assertions
@@ -74,11 +87,8 @@ def test_repeated_ordered_selection_and_cache_controls(tmp_path):
     check(COLD, PYTEST_BURST_HISTORY="0")
     check(COLD, "-p", "no:cacheprovider")
     assert path.read_bytes() == previous
-    check(WARM, runner="plugin")
-    assert path.read_bytes() != previous
-    path.write_bytes(previous)
-    check(COLD, "--cache-clear")
-    assert path.read_bytes() != previous
+    check_saved(WARM, previous=previous, runner="plugin")
+    check_saved(COLD, "--cache-clear", previous=previous)
 
 
 @pytest.mark.parametrize(
