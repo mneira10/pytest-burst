@@ -613,10 +613,15 @@ WIDE = (
             time.sleep(0.01)
 """
 )
+# Concurrent appends to one shared file can overwrite each other on Windows.
 IMPORTS = """
-    with open("imports", "a") as out:
+    with open("imports-" + worker, "a") as out:
         print(worker, file=out)
 """
+
+
+def imports(root):
+    return sorted(w for p in root.glob("imports-*") for w in p.read_text().split())
 
 
 def ranges(root):
@@ -649,12 +654,7 @@ def test_one_checkpoint_spreads_a_file_across_every_idle_worker(
     assert len(shares) == 4
     assert completed >= 3
     assert max(map(len, shares[1:])) - min(map(len, shares[1:])) <= 1
-    assert sorted((tmp_path / "imports").read_text().split()) == [
-        "gw0",
-        "gw1",
-        "gw2",
-        "gw3",
-    ]
+    assert imports(tmp_path) == ["gw0", "gw1", "gw2", "gw3"]
     (suite,) = ET.parse(tmp_path / "report.xml").getroot().findall("testsuite")
     assert suite.get("tests") == "64"
     assert suite.get("failures") == str(int(failure is not None))
@@ -683,7 +683,7 @@ def test_worker_idle_after_a_split_joins_the_same_file(tmp_path):
     assert (tmp_path / "tiny").read_text() in shares
     assert sorted(i for share in shares.values() for i in share) == list(range(64))
     # No worker collects the file again, even when it runs out of work first.
-    assert sorted((tmp_path / "imports").read_text().split()) == ["gw0", "gw1", "gw2"]
+    assert imports(tmp_path) == ["gw0", "gw1", "gw2"]
 
 
 def test_one_mismatched_recipient_stops_every_part(tmp_path):
