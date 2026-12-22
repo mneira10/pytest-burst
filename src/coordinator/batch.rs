@@ -1,5 +1,5 @@
 //! Split only at a worker-acknowledged pause. Whole files take priority.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -8,7 +8,7 @@ use burst_runtime::{worker_id, WorkerEvent, WorkerPool};
 use burst_scheduler::transfer::BatchTransfer;
 use serde_json::Value;
 
-use super::{Progress, Run};
+use super::Run;
 use crate::{Result, INTERRUPTED};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -38,9 +38,38 @@ impl Mode {
     }
 }
 
+/// One worker's contiguous share of a file.
+pub(super) struct Part {
+    pub(super) file: u64,
+    // Position of its first item in the full collection.
+    start: usize,
+    // Another part already reported these items as collected.
+    pub(super) counted: bool,
+    pub(super) sample: Option<Sample>,
+}
+
+impl Part {
+    pub(super) fn whole(file: u64) -> Self {
+        Self {
+            file,
+            start: 0,
+            counted: false,
+            sample: None,
+        }
+    }
+}
+
+/// Shared by all parts of a file once it has been split.
+pub(super) struct Split {
+    // Every recipient must reproduce the entire original selection.
+    nodeids: Vec<String>,
+    // Each worker imports and collects a file at most once.
+    collected_by: HashSet<usize>,
+}
+
 // History includes collection and reporting. Use the current selection's
 // phase timings instead, so an expensive import never looks like slow tests.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Sample {
     overhead: Duration,
     peak_fixture: Duration,
@@ -81,21 +110,37 @@ impl Sample {
         }
     }
 
-    fn worthwhile(&self, remaining: usize) -> bool {
-        if self.completed < 4 || remaining < 4 {
-            return false;
+    // A recipient pays for the same collection before it has its own timings.
+    fn inherit(&self) -> Self {
+        Self {
+            overhead: self.overhead,
+            ..Self::default()
         }
-        // Lower median rejects a single slow item. Only half the remaining
-        // work can be saved. Require headroom for a slower second import and
-        // charge one extra worst-case setup/teardown even for local fixtures.
+    }
+
+    /// How many of the idle workers can each take an equal share.
+    fn recipients(&self, remaining: usize, idle: usize) -> usize {
+        if self.completed < 4 || remaining < 4 {
+            return 0;
+        }
+        // Lower median rejects a single slow item. Every recipient must take
+        // enough work to pay for itself. Require headroom for a slower import
+        // and charge one extra worst-case setup/teardown even for local
+        // fixtures. Recipients collect concurrently, so costs don't add up.
         let mut recent = self.recent;
         recent.sort_unstable();
         let typical = recent[1];
-        let saving = typical.saturating_mul((remaining / 2) as u32);
         let cost = self.overhead.saturating_add(self.peak_fixture);
-        typical >= Duration::from_millis(1)
-            && saving >= Duration::from_millis(50)
-            && saving > cost.saturating_mul(2)
+        if typical < Duration::from_millis(1) {
+            return 0;
+        }
+        (1..=idle.min(remaining / 2))
+            .rev()
+            .find(|count| {
+                let share = typical.saturating_mul((remaining / (count + 1)) as u32);
+                share >= Duration::from_millis(50) && share > cost.saturating_mul(2)
+            })
+            .unwrap_or(0)
     }
 }
 
@@ -116,23 +161,42 @@ fn next(pool: &mut WorkerPool, deadline: Option<Instant>) -> Result<(usize, Work
 impl Run {
     // Only negotiate after discovery and whole-file dispatch have drained.
     // Keep forwarding unrelated reports. Never nest handshakes or strand a
-    // second donor while this one waits for its peer to collect.
-    fn batch_reply(
+    // second donor while this one waits for its peers to collect.
+    fn batch_replies(
         &mut self,
         pool: &mut WorkerPool,
-        expected: usize,
+        expected: &[usize],
         out: &mut impl Write,
-    ) -> Result<WorkerEvent> {
+    ) -> Result<Vec<WorkerEvent>> {
         let deadline = Instant::now() + ACK_TIMEOUT;
-        loop {
+        let mut replies = HashMap::new();
+        while replies.len() < expected.len() {
             match next(pool, Some(deadline))? {
-                (worker, event) if worker == expected => return Ok(event),
+                (worker, event) if expected.contains(&worker) => {
+                    if replies.insert(worker, event).is_some() {
+                        return Err("unexpected event before batch start".into());
+                    }
+                }
                 (worker, WorkerEvent::Checkpoint { task_id, completed }) => {
                     pool.continue_batch(worker, task_id, completed)?;
                 }
                 (worker, event) => self.handle(worker, event, out)?,
             }
         }
+        Ok(expected
+            .iter()
+            .filter_map(|worker| replies.remove(worker))
+            .collect())
+    }
+
+    fn batch_reply(
+        &mut self,
+        pool: &mut WorkerPool,
+        expected: usize,
+        out: &mut impl Write,
+    ) -> Result<WorkerEvent> {
+        let mut replies = self.batch_replies(pool, &[expected], out)?;
+        replies.pop().ok_or_else(|| "missing batch reply".into())
     }
 
     // Preserve the explicit one-file, pre-setup split for callers that know
@@ -173,7 +237,7 @@ impl Run {
                 worker
             }
         };
-        self.transfer(pool, id, recipient, nodeids, 0, out)
+        self.transfer(pool, (donor, id), &[recipient], nodeids, 0, out)
     }
 
     pub(super) fn checkpoint(
@@ -185,86 +249,133 @@ impl Run {
         out: &mut impl Write,
     ) -> Result<()> {
         let nodeids = pool.checkpoint(donor, id)?;
-        let active = self.running.get(&id).ok_or("unknown donor")?;
-        let Progress::Sampling(sample) = &active.progress else {
-            return Err("missing batch sample".into());
+        let part = self.parts.get(&id).ok_or("unknown donor")?;
+        let sample = part.sample.as_ref().ok_or("missing batch sample")?;
+        let active = &self.running[&part.file];
+        let eligible = |worker: &usize| {
+            !self.unavailable.contains(worker)
+                && active
+                    .split
+                    .as_ref()
+                    .is_none_or(|split| !split.collected_by.contains(worker))
         };
-        let remaining = nodeids.len() - completed;
-        if sample.worthwhile(remaining) {
-            if let Some(i) = self.idle.iter().position(|w| !self.unavailable.contains(w)) {
-                let recipient = self.idle.remove(i).unwrap();
-                active.file.validate()?;
-                let nodeids = nodeids.to_vec();
-                return self.transfer(pool, id, recipient, nodeids, completed, out);
-            }
+        let idle = self.idle.iter().copied().filter(eligible);
+        let mut recipients = idle.collect::<Vec<_>>();
+        // Leave a fair share of the idle workers to the other running tasks.
+        let share = recipients.len().div_ceil(self.parts.len());
+        recipients.truncate(sample.recipients(nodeids.len() - completed, share));
+        if recipients.is_empty() {
+            pool.continue_batch(donor, id, completed)?;
+            return Ok(());
         }
-        pool.continue_batch(donor, id, completed)?;
-        Ok(())
+        active.file.validate()?;
+        self.idle.retain(|worker| !recipients.contains(worker));
+        let nodeids = nodeids.to_vec();
+        self.transfer(pool, (donor, id), &recipients, nodeids, completed, out)
     }
 
+    /// Divide the donor's unstarted items evenly. It keeps the first share.
     fn transfer(
         &mut self,
         pool: &mut WorkerPool,
-        id: u64,
-        recipient: usize,
+        (donor, id): (usize, u64),
+        recipients: &[usize],
         nodeids: Vec<String>,
         completed: usize,
         out: &mut impl Write,
     ) -> Result<()> {
-        let donor = self.running[&id].owner;
-        let peer_id = self.next_id;
-        self.next_id += 1;
-        let cut = nodeids.len() - (nodeids.len() - completed) / 2;
-        let mut transfer = BatchTransfer::new(peer_id, donor, recipient, nodeids[cut..].to_vec())?;
-        transfer.release(donor)?;
-        pool.release_batch(donor, id, peer_id, recipient, nodeids[cut..].to_vec())?;
-        let WorkerEvent::Released {
-            transfer_id,
-            recipient: target,
-            nodeids: removed,
-            ..
-        } = self.batch_reply(pool, donor, out)?
-        else {
-            return Err("missing batch release".into());
-        };
-        transfer.acknowledge_removal(transfer_id, donor, target, &removed)?;
+        let part = &self.parts[&id];
+        let (file_id, start) = (part.file, part.start);
+        let counted = part.counted || completed > 0;
+        let sample = part.sample.as_ref().map(Sample::inherit);
+        let remaining = nodeids.len() - completed;
+        let shares = recipients.len() + 1;
+        let cut = |i: usize| nodeids.len() - remaining * (shares - i) / shares;
 
-        let file = &self.running[&id].file;
-        file.validate()?;
-        let path = file.args[0].clone();
-        pool.prepare_batch(recipient, peer_id, path.clone(), Some(cut))?;
-        let WorkerEvent::Prepared {
-            nodeids: other,
-            splittable: true,
-            ..
-        } = self.batch_reply(pool, recipient, out)?
-        else {
-            return Err("recipient cannot split this collection".into());
-        };
-        if other != nodeids {
-            return Err("recipient collection differs from donor".into());
+        // Release from the end, so that each batch is the donor's exact suffix.
+        let mut transfers = Vec::new();
+        for (i, &recipient) in recipients.iter().enumerate().rev() {
+            let range = cut(i + 1)..cut(i + 2);
+            let batch = nodeids[range.clone()].to_vec();
+            let peer_id = self.next_id;
+            self.next_id += 1;
+            let mut transfer = BatchTransfer::new(peer_id, donor, recipient, batch.clone())?;
+            transfer.release(donor)?;
+            pool.release_batch(donor, id, peer_id, recipient, batch)?;
+            let WorkerEvent::Released {
+                transfer_id,
+                recipient: target,
+                nodeids: removed,
+                ..
+            } = self.batch_reply(pool, donor, out)?
+            else {
+                return Err("missing batch release".into());
+            };
+            transfer.acknowledge_removal(transfer_id, donor, target, &removed)?;
+            transfers.push((peer_id, range, transfer));
         }
-        let active = self.running.get_mut(&id).ok_or("lost batch assignment")?;
+        transfers.reverse();
+
+        let active = self
+            .running
+            .get_mut(&file_id)
+            .ok_or("lost batch assignment")?;
+        active.file.validate()?;
+        let path = active.file.args[0].clone();
+        // The first donor still holds the full selection.
+        let split = active.split.get_or_insert_with(|| Split {
+            nodeids: nodeids.clone(),
+            collected_by: HashSet::from([donor]),
+        });
+        split.collected_by.extend(recipients);
+        for (&recipient, (peer_id, range, _)) in recipients.iter().zip(&transfers) {
+            let take = (start + range.start, start + range.end);
+            pool.prepare_batch(recipient, *peer_id, path.clone(), Some(take))?;
+        }
+        let replies = self.batch_replies(pool, recipients, out)?;
+        let active = self.running.get(&file_id).ok_or("lost batch assignment")?;
+        let split = active.split.as_ref().ok_or("lost batch selection")?;
+        for ((&recipient, (_, range, transfer)), reply) in
+            recipients.iter().zip(&mut transfers).zip(replies)
+        {
+            let WorkerEvent::Prepared {
+                nodeids: other,
+                splittable: true,
+                ..
+            } = reply
+            else {
+                return Err("recipient cannot split this collection".into());
+            };
+            if other != split.nodeids {
+                return Err("recipient collection differs from donor".into());
+            }
+            transfer.start(recipient, &other[start + range.start..start + range.end])?;
+        }
         active.file.validate()?;
         if INTERRUPTED.load(Ordering::Relaxed) {
             return Err("interrupted before batch start".into());
         }
-        transfer.start(recipient, &other[cut..])?;
-        self.peers.insert(peer_id, id);
-        active.progress = Progress::Split {
-            counted: completed > 0,
-            both_running: true,
-        };
-        if self.trace {
-            eprintln!(
-                "burst: {} released {} items to {} (transfer {peer_id}, {completed} completed): {path}",
-                worker_id(donor),
-                removed.len(),
-                worker_id(recipient)
+        pool.start_batch(donor, id, nodeids[..cut(1)].to_vec())?;
+        for (&recipient, (peer_id, range, _)) in recipients.iter().zip(transfers) {
+            if self.trace {
+                eprintln!(
+                    "burst: {} released {} items to {} (transfer {peer_id}, {completed} completed): {path}",
+                    worker_id(donor),
+                    range.len(),
+                    worker_id(recipient)
+                );
+            }
+            self.parts.insert(
+                peer_id,
+                Part {
+                    file: file_id,
+                    start: start + range.start,
+                    counted,
+                    sample: sample.clone(),
+                },
             );
+            pool.start_batch(recipient, peer_id, nodeids[range].to_vec())?;
         }
-        pool.start_batch(donor, id, nodeids[..cut].to_vec())?;
-        pool.start_batch(recipient, peer_id, removed)?;
         Ok(())
     }
 }
@@ -290,11 +401,11 @@ mod tests {
                 item(sample, 0.0, 0.010, 0.0);
             }
         }
-        assert!(cheap_import.worthwhile(40));
-        assert!(!cheap_import.worthwhile(8));
-        assert!(!slow_import.worthwhile(40));
-        assert!(slow_import.worthwhile(200));
-        assert!(!large_manifest.worthwhile(40));
+        assert_eq!(cheap_import.recipients(40, 1), 1);
+        assert_eq!(cheap_import.recipients(8, 1), 0);
+        assert_eq!(slow_import.recipients(40, 1), 0);
+        assert_eq!(slow_import.recipients(200, 1), 1);
+        assert_eq!(large_manifest.recipients(40, 1), 0);
     }
 
     #[test]
@@ -304,13 +415,34 @@ mod tests {
         for _ in 0..3 {
             item(&mut sample, 0.0, 0.0001, 0.0);
         }
-        assert!(!sample.worthwhile(10_000));
+        assert_eq!(sample.recipients(10_000, 1), 0);
         for _ in 0..4 {
             item(&mut sample, 0.002, 0.006, 0.002);
         }
-        assert!(sample.worthwhile(40));
+        assert_eq!(sample.recipients(40, 1), 1);
         item(&mut sample, 0.06, 0.0, 0.06);
-        assert!(!sample.worthwhile(40));
-        assert!(sample.worthwhile(100));
+        assert_eq!(sample.recipients(40, 1), 0);
+        assert_eq!(sample.recipients(100, 1), 1);
+    }
+
+    #[test]
+    fn every_recipient_needs_a_worthwhile_share() {
+        let mut sample = Sample::new(Duration::from_millis(5), &[]);
+        assert_eq!(sample.recipients(400, 15), 0); // No timings yet.
+        for _ in 0..4 {
+            item(&mut sample, 0.0, 0.010, 0.0);
+        }
+        // Shares must reach 50 ms, or five items here.
+        assert_eq!(sample.recipients(400, 15), 15);
+        assert_eq!(sample.recipients(400, 0), 0);
+        assert_eq!(sample.recipients(40, 15), 7);
+        assert_eq!(sample.recipients(9, 15), 0);
+        // A recipient waits for its own timings, but keeps the import cost.
+        let mut peer = sample.inherit();
+        assert_eq!(peer.recipients(400, 15), 0);
+        for _ in 0..4 {
+            item(&mut peer, 0.0, 0.010, 0.0);
+        }
+        assert_eq!(peer.recipients(40, 15), 7);
     }
 }

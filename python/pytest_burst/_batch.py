@@ -75,17 +75,18 @@ def prepare(
         and independent(session, items)
     )
     worker.send("prepared", task_id=task, nodeids=nodeids, splittable=splittable)
-    take_from = command.get("take_from")
-    if take_from is not None:
+    take = command.get("take")
+    if take is not None:
         if (
             not splittable
-            or type(take_from) is not int
-            or not 0 < take_from < len(items)
+            or not isinstance(take, list)
+            or [type(i) for i in take] != [int, int]
+            or not 0 < take[0] < take[1] <= len(items)
         ):
             raise ValueError("invalid recipient selection")
-        del items[:take_from]
+        items[:] = items[slice(*take)]
 
-    return _grant(worker, session, items, splittable and take_from is None)
+    return _grant(worker, session, items, splittable and take is None)
 
 
 def checkpoint(worker: Worker, session: pytest.Session, completed: int) -> bool:
@@ -111,7 +112,9 @@ def _grant(
         ):
             raise ValueError("stale batch checkpoint")
         return True
-    if grant.get("type") == "release_batch":
+    released = False
+    # A single pause can hand disjoint suffixes to several recipients.
+    while grant.get("type") == "release_batch":
         removed = grant.get("nodeids")
         transfer = grant.get("transfer_id")
         recipient = grant.get("recipient")
@@ -124,13 +127,13 @@ def _grant(
             or not isinstance(removed, list)
             or not 0 < len(removed) < len(items) - completed
             or removed != [item.nodeid for item in items[-len(removed) :]]
-            or (completed and not independent(session, items))
+            or (completed and not released and not independent(session, items))
         ):
             raise ValueError("invalid batch release")
         # This is session.items, the actual queue consumed by runtestloop.
         # No item can start while this worker waits for either command.
         del items[-len(removed) :]
-        worker.adaptive = False
+        released = True
         worker.send(
             "released",
             task_id=task,
@@ -139,7 +142,7 @@ def _grant(
             nodeids=removed,
         )
         grant = worker.receive()
-    elif completed and grant.get("type") != "shutdown":
+    if completed and not released and grant.get("type") != "shutdown":
         raise ValueError("expected continuation or release at checkpoint")
 
     if grant.get("type") == "shutdown":

@@ -89,9 +89,9 @@ pub enum WorkerCommand {
     PrepareBatch {
         task_id: u64,
         path: String,
-        /// Only the recipient takes a suffix of its independent collection.
+        /// Only a recipient takes a range of its independent collection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        take_from: Option<usize>,
+        take: Option<(usize, usize)>,
     },
     ReleaseBatch {
         task_id: u64,

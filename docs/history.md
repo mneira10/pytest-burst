@@ -5,7 +5,7 @@
 Both `pytest -n auto --dist=worksteal` and `burst` learn from successful file
 assignments. The estimate is the last elapsed time from dispatch through
 collection, execution and reporting. Failed and fully deselected files do
-not update it. A file split across two workers also leaves its whole-file
+not update it. A file split across workers also leaves its whole-file
 estimate unchanged. Burst publishes updates after workers shut down cleanly.
 The [adaptive split decision](../crates/burst-runtime/batches.md) uses live
 phase timings even with history disabled. A long file duration alone cannot
